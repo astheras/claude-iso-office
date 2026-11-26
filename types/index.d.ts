@@ -240,10 +240,12 @@ export type DetailState = {
   data?: Detail
 }
 
-/** What the pane shows: one room or all, and the picked worker. */
+/** What the pane shows: the chosen rooms (none chosen: all), and the picked worker. */
 export type View = {
-  /** room key, or '' for the whole office */
-  room: string
+  /** keys of the projects the filter keeps; none: the whole office */
+  rooms: string[]
+  /** the filter's dropdown of projects is open */
+  isFilterOpen?: boolean
   /** worker id, or '' for nobody */
   selected: string
   /** a short message under the card, e.g. why a chat could not be opened */

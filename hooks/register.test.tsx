@@ -73,6 +73,8 @@ let configDir: string | undefined
 const listed: string[] = []
 // the file of settings as it lies on disk (undefined: there is none), and what was written to it
 let settingsFile: string | undefined
+// sessions of other projects, added to the list for the tests of the filter
+let more: unknown[] = []
 const written: { path: string; text: string }[] = []
 // the engine gives paths with its own separators: compared with forward slashes
 const slashed = (paths: string[]) => [...new Set(paths.map(d => d.split(String.fromCharCode(92)).join('/')))]
@@ -167,7 +169,7 @@ const engine = ($: any, on: any) => {
         ? { ...OWN, branch: 'feature/x', model: 'claude-sonnet-5-5', effort: 'high' }
         : e.tool === 'get_usage'
           ? { context: { status: 'ok', tokensUsed: 224000, contextWindow: 1000000, percentUsed: 22 } }
-          : SESSIONS
+          : [...SESSIONS, ...more]
     return { value: { content: [{ type: 'text', text: JSON.stringify(answer) }], isError: false } }
   })
   // the script that reads what the app keeps on disk, and the command that opens a chat
@@ -184,6 +186,7 @@ const engine = ($: any, on: any) => {
 const startedFresh = async ($: any, on: any, file?: string) => {
   settingsFile = file
   written.length = 0
+  more = []
   engine($, on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await new Promise(r => (globalThis as any).setTimeout(r, 100))
@@ -735,7 +738,7 @@ test('with no CLAUDE_CONFIG_DIR the registry is in the .claude of the home folde
   expect(slashed(listed)).toEqual(['C:/Users/x/.claude/sessions'])
 })
 
-test('the «Налаштування» tab offers three themes, marks the one in use, and each choice is written to the file', async ($, on) => {
+test('the «Налаштування» tab offers the themes in a dropdown, shows the one in use, and each choice is written to the file', async ($, on) => {
   await startedFresh($, on)
   await new Promise(r => (globalThis as any).setTimeout(r, 300))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -747,21 +750,85 @@ test('the «Налаштування» tab offers three themes, marks the one in
   await ui.press({ key: 'tab-settings' })
   await new Promise(r => (globalThis as any).setTimeout(r, 200))
   expect(await ui.find({ type: 'Svg' })).toBeUndefined()
-  expect(await ui.find({ type: 'Button', text: /^Відсутня$/ })).toBeDefined()
-  expect(await ui.find({ type: 'Button', text: /^Офіс$/ })).toBeDefined()
+  const pick: any = await ui.find({ type: 'Select', key: 'theme' })
+  expect(pick.props.options.map((o: any) => o.label)).toEqual(['Відсутня', 'Офіс', 'Галактика'])
   // the galaxies are the default
-  expect(await ui.find({ type: 'Button', text: /^✓ Галактика$/ })).toBeDefined()
+  expect(pick.props.value).toBe('galaxy')
+  expect(await ui.find({ type: 'Text', text: /Небо галактик/ })).toBeDefined()
   expect(written).toEqual([])
 
-  await ui.press({ key: 'theme-office' })
+  await ui.select({ key: 'theme', value: 'office' })
   await new Promise(r => (globalThis as any).setTimeout(r, 200))
-  expect(await ui.find({ type: 'Button', text: /^✓ Офіс$/ })).toBeDefined()
+  expect(((await ui.find({ type: 'Select', key: 'theme' })) as any).props.value).toBe('office')
+  expect(await ui.find({ type: 'Text', text: /Ізометричний офіс/ })).toBeDefined()
   expect(slashed(written.map(w => w.path))).toEqual(['C:/Users/x/.claude/iso-office.json'])
   expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'office' })
 
   await ui.press({ key: 'tab-main' })
   await new Promise(r => (globalThis as any).setTimeout(r, 200))
   expect(String(((await ui.find({ type: 'Svg' })) as any).props.source)).toContain('<use href="#se')
+  await ui.unmount()
+})
+
+// the colours the bar of the tabs has under each theme: filled on the desktop, left plain in the terminal
+const barOf = async (ui: any) => (await ui.findAll({ type: 'Box' })).find((b: any) => b.props.backgroundColor)?.props.backgroundColor
+
+test('the top menu bar has the colour of the theme, and none in the terminal', async ($, on) => {
+  await startedFresh($, on)
+  await new Promise(r => (globalThis as any).setTimeout(r, 300))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  const colours: Record<string, string> = {}
+  for (const theme of ['galaxy', 'office', 'none']) {
+    await $.command.run({ command: 'office', args: `theme ${theme}` })
+    await new Promise(r => (globalThis as any).setTimeout(r, 200))
+    colours[theme] = await barOf(ui)
+    expect(colours[theme]).toMatch(/^#[0-9A-Fa-f]{6}$/)
+  }
+  expect(new Set(Object.values(colours)).size).toBe(3)
+  await ui.unmount()
+
+  const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
+  expect(await barOf(terminal)).toBeUndefined()
+  await terminal.unmount()
+})
+
+test('the filter is an icon with a dropdown of projects, each ticked or not, and keeps the ticked ones', async ($, on) => {
+  await startedFresh($, on)
+  more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\\work\\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  await $.command.run({ command: 'office', args: 'theme none' })
+  await new Promise(r => (globalThis as any).setTimeout(r, 400))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // the projects the lists name (each list of a state names them again)
+  const listOf = async () => [...new Set((await ui.findAll({ type: 'Text', text: /^(my project|other) · \d+$/ })).map((t: any) => String(t.text).split(' · ')[0]))].sort()
+
+  // the button with the funnel; the projects are not listed until it is pressed
+  const icon = (await ui.findAll({ type: 'Svg' })).filter((x: any) => x.props.source.includes('<title>Фільтр проєктів</title>'))
+  expect(icon.length).toBe(1)
+  expect(await ui.find({ type: 'Text', text: /Проєкти: усі \(2\)/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'filter-d:/work/other' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', text: /^Весь офіс/ })).toBeUndefined()
+  expect(await listOf()).toEqual(['my project', 'other'])
+
+  await ui.press({ key: 'filter-toggle' })
+  expect(await ui.find({ type: 'Button', text: /^☑ Усі проєкти$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /^☐ other · 1$/ })).toBeDefined()
+
+  // ticking a project keeps it alone; ticking another adds it
+  await ui.press({ key: 'filter-d:/work/other' })
+  expect(await ui.find({ type: 'Button', text: /^☑ other · 1$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /^☐ my project/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /Проєкти: 1 з 2/ })).toBeDefined()
+  expect(await listOf()).toEqual(['other'])
+  await ui.press({ key: 'filter-d:/work/my project' })
+  expect(await ui.find({ type: 'Text', text: /Проєкти: 2 з 2/ })).toBeDefined()
+  expect(await listOf()).toEqual(['my project', 'other'])
+
+  // «all» clears the choice
+  await ui.press({ key: 'filter-d:/work/my project' })
+  await ui.press({ key: 'filter-all' })
+  expect(await ui.find({ type: 'Text', text: /Проєкти: усі \(2\)/ })).toBeDefined()
+  await ui.press({ key: 'filter-toggle' })
+  expect(await ui.find({ type: 'Button', key: 'filter-all' })).toBeUndefined()
   await ui.unmount()
 })
 
@@ -774,7 +841,7 @@ test('the theme «Відсутня» draws no picture: the lists stand alone, an
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
   await ui.press({ key: 'tab-settings' })
-  await ui.press({ key: 'theme-none' })
+  await ui.select({ key: 'theme', value: 'none' })
   await new Promise(r => (globalThis as any).setTimeout(r, 200))
   expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'none' })
 
@@ -802,7 +869,7 @@ test('/office theme none and /office settings; a bare /office theme leaves «non
   expect((await $.command.run({ command: 'office', args: 'theme' })).text).toBe('Theme: galaxies.')
   expect((await $.command.run({ command: 'office', args: 'settings' })).text).toBe('Settings tab opened.')
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  expect(await ui.find({ type: 'Button', text: /^✓ Галактика$/ })).toBeDefined()
+  expect(((await ui.find({ type: 'Select', key: 'theme' })) as any).props.value).toBe('galaxy')
   await ui.unmount()
 })
 

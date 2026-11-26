@@ -15,6 +15,8 @@ const PATHS = {
   seen: 'M10 10.5 L13.5 14 L20 6.5',
   // a plus: "a new session in the project"
   add: 'M15 5.5 V14.5 M10.5 10 H19.5',
+  // a funnel: "filter the projects"
+  filter: 'M9.5 5.5 H20.5 L16 11 V15.5 L14 14 V11 Z',
 } as const
 
 export type IconKind = keyof typeof PATHS

@@ -13,15 +13,23 @@ export type Settings = {
 
 export const DEFAULT_SETTINGS: Settings = { theme: 'galaxy' }
 
+const DEFAULT_BAR = '#2B3A67'
+
 /** The name of the file, in the folder of Claude's files. */
 export const SETTINGS_FILE = 'iso-office.json'
 
-/** What the «Налаштування» tab offers for the theme, in the order shown: the name, and a line under it. */
-export const THEMES: { key: ThemeChoice; title: string; hint: string }[] = [
-  { key: 'none', title: 'Відсутня', hint: 'Без графіки: лише списки сесій під вкладками.' },
-  { key: 'office', title: 'Офіс', hint: 'Ізометричний офіс: проєкт — кімната, сесія — працівник.' },
-  { key: 'galaxy', title: 'Галактика', hint: 'Небо галактик: проєкт — галактика, сесія — зірка, кроки плану — планети.' },
+/**
+ * What the «Налаштування» tab offers for the theme, in the order shown: the name, a line under it, and the colour of the
+ * top menu bar. The bar colours are mid-tones that keep the buttons on them readable on a light and on a dark app theme.
+ */
+export const THEMES: { key: ThemeChoice; title: string; hint: string; bar: string }[] = [
+  { key: 'none', title: 'Відсутня', hint: 'Без графіки: лише списки сесій під вкладками.', bar: '#6B7280' },
+  { key: 'office', title: 'Офіс', hint: 'Ізометричний офіс: проєкт — кімната, сесія — працівник.', bar: '#B08D57' },
+  { key: 'galaxy', title: 'Галактика', hint: 'Небо галактик: проєкт — галактика, сесія — зірка, кроки плану — планети.', bar: '#2B3A67' },
 ]
+
+/** The colour of the top menu bar for a theme. */
+export const barColor = (theme: ThemeChoice): string => THEMES.find(t => t.key === theme)?.bar ?? DEFAULT_BAR
 
 export const isTheme = (v: unknown): v is ThemeChoice => THEMES.some(t => t.key === v)
 

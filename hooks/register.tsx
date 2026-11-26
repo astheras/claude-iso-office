@@ -13,7 +13,7 @@ import { galaxySvg, REST_COLOR, steady } from './galaxy'
 import { legend } from './legend'
 import { claudeDir } from './paths'
 import { planProgress } from './plan'
-import { DEFAULT_SETTINGS, parseSettings, serializeSettings, settingsPath, THEMES } from './settings'
+import { barColor, DEFAULT_SETTINGS, isTheme, parseSettings, serializeSettings, settingsPath, THEMES } from './settings'
 import { needsSketch, nextSketches, parseSketches, sketchLook, sketchOffset, sketchScript, withSketches } from './sketch'
 import type { Label, Spot } from './floor'
 import { ICON_H, ICON_W, iconSvg } from './icons'
@@ -40,8 +40,8 @@ const memory = atom({ plugin: 'iso-office', key: 'memory' } as const, emptyMemor
 const office = atom({ plugin: 'iso-office', key: 'office' } as const, { at: 0, rooms: [] } as Office, {
   shape: 'office-2',
 })
-const view = atom({ plugin: 'iso-office', key: 'view' } as const, { room: '', selected: '', note: '', debug: false } as View, {
-  shape: 'view-4',
+const view = atom({ plugin: 'iso-office', key: 'view' } as const, { rooms: [], selected: '', note: '', debug: false } as View, {
+  shape: 'view-5',
 })
 
 const detail = atom({ plugin: 'iso-office', key: 'detail' } as const, { id: '', at: 0, loading: false } as DetailState, {
@@ -327,7 +327,7 @@ const open = ($: EngineInterface) => $.ui.open({ id: PANE, title: TITLE })
 
 const MARK = { work: '▶', wait: '!', rest: '·', home: '' } as const
 // icons as plain glyphs, where there is no drawing to hold their tooltips
-const GLYPH: Record<IconKind, string> = { open: '↗', seen: '✓', add: '+' }
+const GLYPH: Record<IconKind, string> = { open: '↗', seen: '✓', add: '+', filter: '▾' }
 
 async function seen($: EngineInterface, ids: string[]) {
   await update($, memory, m => ids.reduce((acc, id) => ack(acc, id), m) as Memory)
@@ -410,7 +410,18 @@ async function pick($: EngineInterface, id: string) {
   if (opening) void loadDetail($, id)
 }
 
-const goRoom = ($: EngineInterface, key: string) => update($, view, v => ({ ...v, room: key, note: '' }))
+/** Keeps only these projects in the pane; none: all of them. */
+const setRooms = ($: EngineInterface, keys: string[]) => update($, view, v => ({ ...v, rooms: keys, note: '' }))
+
+/** Ticks a project in the filter, or unticks it. */
+const toggleRoom = ($: EngineInterface, key: string) =>
+  update($, view, v => {
+    const kept = v.rooms ?? []
+    return { ...v, rooms: kept.includes(key) ? kept.filter(k => k !== key) : [...kept, key], note: '' }
+  })
+
+/** Opens the filter's dropdown of projects, or closes it. */
+const toggleFilter = ($: EngineInterface) => update($, view, v => ({ ...v, isFilterOpen: !v.isFilterOpen }))
 
 const goTab = ($: EngineInterface, tab: NonNullable<View['tab']>) => update($, view, v => ({ ...v, tab, note: '' }))
 
@@ -563,7 +574,7 @@ export const register: Register = on => {
     }
 
     const els = $.ui.resolve(e)
-    const { Box, Text, Button } = els
+    const { Box, Text, Button, Select } = els
     // the terminal draws no SVG: it gets the roster in words, whatever its table says
     const Svg = e.surface !== 'terminal' && 'Svg' in els ? els.Svg : undefined
     const o = await read($, office)
@@ -572,8 +583,10 @@ export const register: Register = on => {
     const now = Date.now()
     const wait = waiting(o.rooms)
     const active = o.rooms.filter(r => r.workers.length > 0)
-    const room = active.find(r => r.key === v.room)
-    const shown = room ? [room] : active
+    // the projects the filter keeps; one that has gone quiet since is simply not there, and with none left all are shown
+    const chosen = active.filter(r => (v.rooms ?? []).includes(r.key))
+    const isFiltered = chosen.length > 0
+    const shown = isFiltered ? chosen : active
     const quiet = o.rooms.length - active.length
     const theme: ThemeChoice = v.theme ?? 'galaxy'
     const isGalaxy = theme === 'galaxy'
@@ -820,7 +833,7 @@ export const register: Register = on => {
       return (
         <Box position="absolute" top={Math.max(0, cellY(lb.y))} left={cellX(lb.x)} flexDirection="column">
           <Box flexDirection="row" gap={1}>
-            <Button key={`room-${lb.key}`} plain onPress={() => void goRoom($, v.room === lb.key ? '' : lb.key)}>
+            <Button key={`room-${lb.key}`} plain onPress={() => void setRooms($, chosen.length === 1 && chosen[0]!.key === lb.key ? [] : [lb.key])}>
               {lb.dark ? <Text bold color={LIGHT}>{lb.name}</Text> : lb.name}
             </Button>
             {canAdd && iconButton(`new-${lb.key}`, 'add', 'Нова сесія в проєкті', () => void newSession($, project!))}
@@ -832,8 +845,9 @@ export const register: Register = on => {
 
     // the tabs: the picture with its lists, the legend that explains every state, and the settings
     const tab = v.tab === 'legend' || v.tab === 'settings' ? v.tab : 'main'
+    // the bar they sit on has the colour of the theme; the terminal draws no fills, so it stays plain there
     const tabs = (
-      <Box flexDirection="row" gap={1}>
+      <Box flexDirection="row" gap={1} paddingX={1} {...(e.surface === 'terminal' ? {} : { backgroundColor: barColor(theme) })}>
         <Button key="tab-main" variant={tab === 'main' ? 'primary' : 'secondary'} onPress={() => void goTab($, 'main')}>
           Огляд
         </Button>
@@ -852,16 +866,16 @@ export const register: Register = on => {
           {tabs}
           <Text bold>Тема</Text>
           <Text dimColor>Як показувати сесії. Вибір записується у файл iso-office.json у теці Claude і діє й після перезапуску.</Text>
-          {THEMES.map(t => (
-            <Box flexDirection="column">
-              <Button key={`theme-${t.key}`} variant={theme === t.key ? 'primary' : 'secondary'} onPress={() => void setTheme($, t.key)}>
-                {theme === t.key ? `✓ ${t.title}` : t.title}
-              </Button>
-              <Box paddingLeft={2}>
-                <Text dimColor>{t.hint}</Text>
-              </Box>
-            </Box>
-          ))}
+          <Select
+            key="theme"
+            label="Тема: "
+            options={THEMES.map(t => ({ value: t.key, label: t.title }))}
+            value={theme}
+            onSelect={value => {
+              if (isTheme(value)) void setTheme($, value)
+            }}
+          />
+          <Text dimColor>{THEMES.find(t => t.key === theme)?.hint ?? ''}</Text>
           {v.note && <Text color="red">{v.note}</Text>}
         </Box>
       )
@@ -924,16 +938,24 @@ export const register: Register = on => {
         {o.at === 0 && !o.error && <Text dimColor>Чекаю перший опит…</Text>}
 
         {active.length > 1 && (
-          <Box flexDirection="row" flexWrap="wrap" gap={1}>
-            <Button key="room-all" variant={room ? 'secondary' : 'primary'} onPress={() => void goRoom($, '')}>
-              Весь офіс
-            </Button>
-            {/* in a fixed order: by activity the buttons would move under the pointer */}
-            {[...active].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map(r => (
-              <Button key={`go-${r.key}`} variant={room?.key === r.key ? 'primary' : 'secondary'} onPress={() => void goRoom($, r.key)}>
-                {`${r.name} · ${r.workers.length}`}
-              </Button>
-            ))}
+          <Box flexDirection="column">
+            <Box flexDirection="row" gap={1}>
+              {iconButton('filter-toggle', 'filter', 'Фільтр проєктів', () => void toggleFilter($))}
+              <Text dimColor>{isFiltered ? `Проєкти: ${chosen.length} з ${active.length}` : `Проєкти: усі (${active.length})`}</Text>
+            </Box>
+            {v.isFilterOpen && (
+              <Box flexDirection="column" borderStyle="round" paddingX={1}>
+                <Button key="filter-all" plain onPress={() => void setRooms($, [])}>
+                  {isFiltered ? '☐ Усі проєкти' : '☑ Усі проєкти'}
+                </Button>
+                {/* in a fixed order: by activity the buttons would move under the pointer */}
+                {[...active].sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0)).map(r => (
+                  <Button key={`filter-${r.key}`} plain onPress={() => void toggleRoom($, r.key)}>
+                    {`${chosen.includes(r) ? '☑' : '☐'} ${r.name} · ${r.workers.length}`}
+                  </Button>
+                ))}
+              </Box>
+            )}
           </Box>
         )}
 
@@ -951,7 +973,7 @@ export const register: Register = on => {
               {scene.spots.map(hit)}
             </Box>
             {scene.hiddenRooms > 0 && <Text dimColor>Ще {isGalaxy ? 'галактик' : 'кімнат'} не показано: {scene.hiddenRooms}</Text>}
-            {!room && quiet > 0 && <Text dimColor>Проєктів без активності (усі сесії вдома): {quiet}</Text>}
+            {!isFiltered && quiet > 0 && <Text dimColor>Проєктів без активності (усі сесії вдома): {quiet}</Text>}
             {lists}
           </Box>
         ) : Svg && !isDrawn ? (
