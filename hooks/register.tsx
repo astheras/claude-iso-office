@@ -1,9 +1,9 @@
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, Timer } from 'claude-code'
+import type { EngineInterface, Register, RenderSurface, Timer } from 'claude-code'
 
-import type { BacklogCategory, BacklogState, BacklogTask, Detail, DetailState, ErrorCache, Memory, Office, PlanProgress, RawSession, Room, SketchCache, TasksRoom, ThemeChoice, View, Worker } from '../types'
+import type { BacklogCategory, BacklogState, BacklogTask, Detail, DetailState, ErrorCache, Memory, Office, PlanEntry, PlanGroup, PlanProgress, PlansState, RawSession, Room, SketchCache, TasksRoom, ThemeChoice, View, Worker } from '../types'
 import { hasLiveAgent } from './agents'
-import { BACKLOG_RULES, bodyAfterTitle, isTaskFile, parseBacklog, stageProgress, TASKS_DIR, taskBody, wrapTitle } from './backlog'
+import { BACKLOG_RULES, bodyAfterTitle, isPlanFile, isPlanFolder, isTaskFile, parseBacklog, planCopyText, planInfo, PLANS_DIR, TASKS_DIR, taskBody, taskCopyText, wrapTitle } from './backlog'
 import { ack, ago, agoText, byProject, classify, emptyMemory, GROUP_COLOR, GROUP_MARK, groupSessions, parseSessions, RED, summary, WORD } from './data'
 import type { Group } from './data'
 import { askText, decisionText, detailRows, detailScript, mcpName, parseDetail, tasksText, waitsText } from './detail'
@@ -48,6 +48,9 @@ const view = atom({ plugin: 'iso-office', key: 'view' } as const, { rooms: [], s
 // the tasks of the one project that is chosen, as last read from its agents/tasks folder
 const backlog = atom({ plugin: 'iso-office', key: 'backlog' } as const, { cwd: '', categories: [] } as BacklogState, { shape: 'backlog-2' })
 
+// the plans of the one project that is chosen, as last read from its agents/architecture folder
+const plans = atom({ plugin: 'iso-office', key: 'plans' } as const, { cwd: '', groups: [] } as PlansState, { shape: 'plans-1' })
+
 const detail = atom({ plugin: 'iso-office', key: 'detail' } as const, { id: '', at: 0, loading: false } as DetailState, {
   shape: 'detail-1',
 })
@@ -68,7 +71,7 @@ const BACKLOG_TTL_MS = 30000
 // the cells a task row keeps for the number and the gaps, for the badge beside a name, and how many cells a character of a
 // name takes on the average (measured on the desktop: a name of 70 characters fills 585 px, 78 cells): a line is cut a little
 // short of the pane's edge, never past it
-const ROW_FIXED_COLS = 6
+const ROW_FIXED_COLS = 9
 const BADGE_COLS = 12
 const COLS_PER_CHAR = 1.25
 // «План n/m» on a task: a soft blue that reads on a light and on a dark theme
@@ -101,6 +104,9 @@ let lastRenderPollAt = 0
 let backlogCwd = ''
 let backlogReadAt = 0
 let isReadingBacklog = false
+let plansCwd = ''
+let plansReadAt = 0
+let isReadingPlans = false
 let pollStartedAt = 0
 let lastPollAt = 0
 let ticker: Timer | undefined
@@ -454,25 +460,45 @@ const toggleClosed = ($: EngineInterface, file: string) =>
     return { ...v, closedOpen: opened.includes(file) ? opened.filter(f => f !== file) : [...opened, file] }
   })
 
+/** The view without a task or a plan opened in it. */
+const withoutOpen = (v: View): View => {
+  const { task: _task, plan: _plan, ...rest } = v
+  return rest
+}
+
 /** Opens the tasks tab on a project, at its table. */
 const openTasks = ($: EngineInterface, room: TasksRoom) =>
-  update($, view, v => {
-    const { task: _task, ...rest } = v
-    return { ...rest, tab: 'tasks', tasksRoom: room, note: '' }
-  })
+  update($, view, v => ({ ...withoutOpen(v), tab: 'tasks', tasksRoom: room, note: '' }))
 
-/** Puts the task's text away and shows the table again. */
-const closeTask = ($: EngineInterface) =>
-  update($, view, v => {
-    const { task: _task, ...rest } = v
-    return { ...rest, note: '' }
-  })
+/** Opens the plans tab on a project, at its list. */
+const openPlans = ($: EngineInterface, room: TasksRoom) =>
+  update($, view, v => ({ ...withoutOpen(v), tab: 'plans', tasksRoom: room, note: '' }))
+
+/** Puts the opened task's (or plan's) text away and shows the table (the list) again. */
+const closeTask = ($: EngineInterface) => update($, view, v => ({ ...withoutOpen(v), note: '' }))
 
 /** A folder as the engine takes it: forward slashes, no slash at the end. */
 const folderOf = (cwd: string) => cwd.replace(/\\/g, '/').replace(/\/+$/, '')
 
-/** Control characters other than a tab and a new line are not drawn by a markdown block. */
-const plainMarkdown = (s: string) => s.replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '').slice(0, 20000)
+/** A path in the project as the person's system writes it: the project's folder as its sessions give it, then the way down. */
+const fullPath = (cwd: string, rel: string) => {
+  const path = `${folderOf(cwd)}/${rel}`
+  return cwd.includes('\\') ? path.replace(/\//g, '\\') : path
+}
+
+/** Puts a name and where to find it on the clipboard, for an agent to be given; says so, or says why not. */
+async function copyText($: EngineInterface, text: string, surface: RenderSurface | undefined) {
+  try {
+    const r = await $.ui.copy({ text, ...(surface ? { surface } : {}) })
+    if (r.isCopied) void $.ui.toast('Скопійовано')
+    else await update($, view, v => ({ ...v, note: `Не вдалося скопіювати: ${String(r.reason ?? 'буфер обміну недоступний').slice(0, 100)}` }))
+  } catch (err) {
+    await update($, view, v => ({ ...v, note: `Не вдалося скопіювати: ${String(err instanceof Error ? err.message : err).slice(0, 100)}` }))
+  }
+}
+
+/** Control characters other than a tab and a new line are not drawn by a markdown block; one drawing takes 100000 characters. */
+const plainMarkdown = (s: string, max = 20000) => s.replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '').slice(0, max)
 
 /**
  * Shows a task's whole text instead of the table. The file is read again, so the text is as it is now, and only the one task
@@ -486,34 +512,93 @@ async function openTask($: EngineInterface, cwd: string, category: BacklogCatego
     await update($, view, v => ({
       ...v,
       note: '',
-      task: { file: category.file, category: category.title, isOpen, n: task.n, title: found.title, body: plainMarkdown(found.body), ...(task.plan ? { plan: task.plan } : {}) },
+      task: { file: category.file, category: category.title, isOpen, n: task.n, title: found.title, body: plainMarkdown(found.body), ...(task.plan ? { plan: task.plan } : {}), ...(task.planFile ? { planFile: task.planFile } : {}) },
     }))
   } catch (err) {
     await update($, view, v => ({ ...v, note: `Не вдалося відкрити задачу: ${String(err instanceof Error ? err.message : err).slice(0, 100)}` }))
   }
 }
 
-// how far each plan has got, by its path, and the time of its file when it was read: a plan is read again only when it changed
-const planCache = new Map<string, { at: number; progress: PlanProgress | undefined }>()
+// what each plan says (its title, status and how far it has got), by its path, and the time of its file when it was read: a
+// plan is read again only when it changed
+const planCache = new Map<string, { at: number; entry: PlanEntry }>()
 
-/** How far a plan of the project has got, or nothing when the file is not there or does not say. */
-async function planProgressOf($: EngineInterface, cwd: string, planFile: string): Promise<PlanProgress | undefined> {
-  const path = `${folderOf(cwd)}/${planFile}`
+/**
+ * What a plan file says, or nothing when it is not there. The time of the file is given where the folder's listing has it,
+ * else asked of the file; with no time known it is read every time.
+ */
+async function planEntryOf($: EngineInterface, path: string, fileName: string, knownAt?: number): Promise<PlanEntry | undefined> {
   try {
-    // no time of the file known: it is read every time
-    let at = -1
-    try {
-      at = (await $.fs.stat(path)).mtimeMs
-    } catch {
-      // the file may be gone: the read below says so
+    let at = knownAt !== undefined && knownAt > 0 ? knownAt : -1
+    if (at < 0) {
+      try {
+        at = (await $.fs.stat(path)).mtimeMs
+      } catch {
+        // the file may be gone: the read below says so
+      }
     }
     const held = planCache.get(path)
-    if (held && at >= 0 && held.at === at) return held.progress
-    const progress = stageProgress(await $.fs.read(path))
-    planCache.set(path, { at, progress })
-    return progress
+    if (held && at >= 0 && held.at === at) return held.entry
+    const entry = planInfo(fileName, await $.fs.read(path))
+    planCache.set(path, { at, entry })
+    return entry
   } catch {
     return undefined
+  }
+}
+
+/** How far a plan a task names has got, or nothing when the file is not there or does not say. */
+async function planProgressOf($: EngineInterface, cwd: string, planFile: string): Promise<PlanProgress | undefined> {
+  return (await planEntryOf($, `${folderOf(cwd)}/${planFile}`, planFile.slice(planFile.lastIndexOf('/') + 1)))?.progress
+}
+
+const byName = (a: { name: string }, b: { name: string }) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+
+/**
+ * Reads a project's plans: every `<name>-plan.md` in the folders of `agents/architecture`, grouped by folder. A folder or a
+ * file that cannot be read is skipped, and the rest stands; with no `agents/architecture` the tab says so. Written to the pane
+ * only when it differs from what it holds, as every write draws it again.
+ */
+async function loadPlans($: EngineInterface, cwd: string) {
+  isReadingPlans = true
+  try {
+    const dir = `${folderOf(cwd)}/${PLANS_DIR}`
+    let groups: PlanGroup[] = []
+    let isMissing = false
+    try {
+      const folders = (await $.fs.list(dir)).filter(f => f.kind === 'dir' && isPlanFolder(f.name)).sort(byName)
+      const found = await Promise.all(
+        folders.map(async (folder): Promise<PlanGroup> => {
+          try {
+            const files = (await $.fs.list(`${dir}/${folder.name}`)).filter(f => f.kind === 'file' && isPlanFile(f.name)).sort(byName)
+            const entries = await Promise.all(files.map(f => planEntryOf($, `${dir}/${folder.name}/${f.name}`, f.name, f.mtimeMs)))
+            return { folder: folder.name, plans: entries.filter((x): x is PlanEntry => x !== undefined) }
+          } catch {
+            return { folder: folder.name, plans: [] }
+          }
+        }),
+      )
+      groups = found.filter(g => g.plans.length > 0)
+    } catch {
+      isMissing = true
+    }
+    const next: PlansState = { cwd, groups, ...(isMissing ? { isMissing } : {}) }
+    if (JSON.stringify(await read($, plans)) !== JSON.stringify(next)) await update($, plans, () => next)
+  } finally {
+    isReadingPlans = false
+  }
+}
+
+/** Shows a plan's whole text instead of the list. The file is read again, so the text is as it is now. */
+async function openPlan($: EngineInterface, cwd: string, folder: string, plan: PlanEntry) {
+  try {
+    if (!isPlanFolder(folder) || !isPlanFile(plan.file)) throw new Error('назва файлу не розпізнана')
+    const text = await $.fs.read(`${folderOf(cwd)}/${PLANS_DIR}/${folder}/${plan.file}`)
+    // its own «# План: …» heading is the pane's heading already
+    const body = plainMarkdown(text.replace(/^# .*\r?\n+/, ''), 90000)
+    await update($, view, v => ({ ...v, note: '', plan: { folder, file: plan.file, title: plan.title, body, ...(plan.progress ? { progress: plan.progress } : {}) } }))
+  } catch (err) {
+    await update($, view, v => ({ ...v, note: `Не вдалося відкрити план: ${String(err instanceof Error ? err.message : err).slice(0, 100)}` }))
   }
 }
 
@@ -549,9 +634,9 @@ async function loadBacklog($: EngineInterface, cwd: string) {
     const files = new Set(categories.flatMap(c => [...c.open, ...c.closed].flatMap(t => t.planFile ?? [])))
     await Promise.all([...files].map(async f => void plans.set(f, await planProgressOf($, cwd, f))))
     const attach = (t: BacklogTask): BacklogTask => {
-      const { planFile, ...rest } = t
-      const plan = planFile ? plans.get(planFile) : undefined
-      return plan ? { ...rest, plan } : rest
+      // the task keeps the path of its plan: the copy button gives it to the agent
+      const plan = t.planFile ? plans.get(t.planFile) : undefined
+      return plan ? { ...t, plan } : t
     }
     categories = categories.map(c => ({ ...c, open: c.open.map(attach), closed: c.closed.map(attach) }))
     const next: BacklogState = { cwd, categories, ...(isMissing ? { isMissing } : {}) }
@@ -747,6 +832,11 @@ export const register: Register = on => {
             Задачі
           </Button>
         )}
+        {tasksRoom && (
+          <Button key="tab-plans" variant={tab === 'plans' ? 'primary' : 'secondary'} onPress={() => void openPlans($, tasksRoom)}>
+            Плани
+          </Button>
+        )}
         <Button key="tab-legend" variant={tab === 'legend' ? 'primary' : 'secondary'} onPress={() => void goTab($, 'legend')}>
           Легенда
         </Button>
@@ -755,6 +845,123 @@ export const register: Register = on => {
         </Button>
       </Box>
     )
+
+    // what the tasks and the plans tabs share: «План n/m» in soft blue, and a name cut into lines by the width of the pane,
+    // each line a button (a button of the desktop does not wrap its label)
+    const planBadge = (plan: PlanProgress | undefined, key: string) =>
+      plan && (
+        <Text key={key} color={PLAN_COLOR}>
+          {`План ${plan.done}/${plan.total}`}
+        </Text>
+      )
+    const nameLines = (title: string, key: string, isDim: boolean, hasBadge: boolean, onPress: () => void) =>
+      wrapTitle(title, ((e.props.bodyColumns ?? 76) - ROW_FIXED_COLS - (hasBadge ? BADGE_COLS : 0)) / COLS_PER_CHAR).map((line, i) => (
+        <Button key={i === 0 ? `${key}-open` : `${key}-open-${i}`} plain dimColor={isDim} onPress={onPress}>
+          {line}
+        </Button>
+      ))
+
+    // «copy»: a plain glyph button (not a drawing: one made anew at each redraw moves the window by itself) that puts a name
+    // and the full path to its file on the clipboard, for an agent to be given
+    const copyButton = (key: string, text: string) => (
+      <Button key={`${key}-copy`} plain onPress={press => void copyText($, text, press.surface)}>
+        ⧉
+      </Button>
+    )
+
+    // the plans tab is drawn from the plans and the view alone, like the tasks tab below it
+    if (v.tab === 'plans' && v.tasksRoom) {
+      const room = v.tasksRoom
+      if (!isReadingPlans && (room.cwd !== plansCwd || t - plansReadAt > BACKLOG_TTL_MS)) {
+        plansCwd = room.cwd
+        plansReadAt = t
+        $.clock.after(1, () => void loadPlans($, room.cwd))
+      }
+      const pl = await read($, plans)
+      const isMine = pl.cwd === room.cwd
+      const tabs = tabsFor('plans', room)
+      const note = v.note && <Text color="red">{v.note}</Text>
+
+      // a plan opened from the list: its whole text, drawn as markdown
+      if (v.plan) {
+        const plan = v.plan
+        return (
+          <Box flexDirection="column" gap={1}>
+            {tabs}
+            <Box flexDirection="row" gap={1}>
+              <Button key="plan-back" plain onPress={() => void closeTask($)}>
+                ← До списку
+              </Button>
+              {copyButton('plan-open', planCopyText(plan.title, fullPath(room.cwd, `${PLANS_DIR}/${plan.folder}/${plan.file}`)))}
+              <Text dimColor>{plan.folder}</Text>
+              {planBadge(plan.progress, 'plan-progress')}
+            </Box>
+            <Box flexDirection="column">
+              <Text size="heading" weight="bold">
+                {plan.title}
+              </Text>
+              <Box marginTop={MARGIN_PER_ROW} flexDirection="column">
+                <Markdown text={plan.body} />
+              </Box>
+            </Box>
+            {note}
+          </Box>
+        )
+      }
+
+      const planCount = pl.groups.reduce((n, g) => n + g.plans.filter(p => !p.isDone).length, 0)
+      // one plan: its name, its status as the plan says it, and how far it has got in blue; a finished plan is dim
+      const planRow = (g: PlanGroup, p: PlanEntry) => {
+        const key = `plan-${g.folder}-${p.file}`
+        return (
+          <Box key={key} flexDirection="row" gap={1} paddingLeft={2} alignItems="flex-start">
+            {copyButton(key, planCopyText(p.title, fullPath(room.cwd, `${PLANS_DIR}/${g.folder}/${p.file}`)))}
+            <Box flexDirection="column" flexShrink={1}>
+              {nameLines(p.title, key, !!p.isDone, !!p.progress, () => void openPlan($, room.cwd, g.folder, p))}
+              {p.status && <Text wrap="wrap" dimColor>{p.status}</Text>}
+            </Box>
+            {p.progress && <Box flexShrink={0}>{planBadge(p.progress, `${key}-progress`)}</Box>}
+          </Box>
+        )
+      }
+      return (
+        <Box flexDirection="column" gap={1}>
+          {tabs}
+          <Text dimColor>{isMine && !pl.isMissing ? `${room.name} · незавершених планів: ${planCount}` : room.name}</Text>
+          {!isMine ? (
+            <Text dimColor>Читаю плани…</Text>
+          ) : pl.isMissing ? (
+            <Text dimColor>{`У проєкті немає теки ${PLANS_DIR} з планами <назва>-plan.md.`}</Text>
+          ) : pl.groups.length === 0 ? (
+            <Text dimColor>{`У теках ${PLANS_DIR} немає жодного плану <назва>-plan.md.`}</Text>
+          ) : (
+            <Box flexDirection="column" gap={1}>
+              {pl.groups.map(g => {
+                const open = g.plans.filter(p => !p.isDone)
+                const done = g.plans.filter(p => p.isDone)
+                const foldKey = `plans-${g.folder}`
+                const isDoneOpen = (v.closedOpen ?? []).includes(foldKey)
+                return (
+                  <Box key={`group-${g.folder}`} flexDirection="column">
+                    {/* the name of a group in the theme's accent, as the groups of the tasks are; its count is of the plans not finished */}
+                    <Text bold color="claude">{`${g.folder} · ${open.length}`}</Text>
+                    {open.length === 0 && <Text dimColor>Немає незавершених.</Text>}
+                    {open.map(p => planRow(g, p))}
+                    {done.length > 0 && (
+                      <Button key={`done-${g.folder}`} plain dimColor onPress={() => void toggleClosed($, foldKey)}>
+                        {`${isDoneOpen ? '▾' : '▸'} Завершені · ${done.length}`}
+                      </Button>
+                    )}
+                    {isDoneOpen && done.map(p => planRow(g, p))}
+                  </Box>
+                )
+              })}
+            </Box>
+          )}
+          {note}
+        </Box>
+      )
+    }
 
     // the tasks tab depends on the tasks and on the view alone: the office is polled all the time, and a long table drawn
     // again at every poll is suspected of making the pane jump. The atoms the office is kept in are not read here, so a
@@ -771,12 +978,6 @@ export const register: Register = on => {
       const bk = await read($, backlog)
       const isMine = bk.cwd === room.cwd
       const tabs = tabsFor('tasks', room)
-      const planBadge = (plan: PlanProgress | undefined, key: string) =>
-        plan && (
-          <Text key={key} color={PLAN_COLOR}>
-            {`План ${plan.done}/${plan.total}`}
-          </Text>
-        )
       const note = v.note && <Text color="red">{v.note}</Text>
 
       // a task opened from the table: its whole text, drawn as markdown
@@ -789,6 +990,7 @@ export const register: Register = on => {
               <Button key="task-back" plain onPress={() => void closeTask($)}>
                 ← До таблиці
               </Button>
+              {copyButton('task-open', taskCopyText(task.title, fullPath(room.cwd, `${TASKS_DIR}/${task.file}`), task.n, task.isOpen, task.planFile ? fullPath(room.cwd, task.planFile) : undefined))}
               <Text dimColor>{`${task.category} · ${task.isOpen ? 'відкрита' : 'закрита'} · ${task.n}`}</Text>
               {planBadge(task.plan, 'task-plan')}
             </Box>
@@ -807,22 +1009,18 @@ export const register: Register = on => {
       }
 
       const openCount = bk.categories.reduce((n, c) => n + c.open.length, 0)
-      const bodyCols = e.props.bodyColumns ?? 76
       const taskRow = (c: BacklogCategory, task: BacklogTask, isOpenList: boolean) => {
         const key = `task-${c.file}-${isOpenList ? 'o' : 'c'}${task.n}`
         return (
-          <Box key={key} flexDirection="row" gap={1}>
+          <Box key={key} flexDirection="row" gap={1} alignItems="flex-start">
             <Box width={4} flexShrink={0}>
               <Text dimColor>{String(task.n)}</Text>
             </Box>
+            {copyButton(key, taskCopyText(task.title, fullPath(room.cwd, `${TASKS_DIR}/${c.file}`), task.n, isOpenList, task.planFile ? fullPath(room.cwd, task.planFile) : undefined))}
             {/* a name too long for the row goes on to the next line, under itself, not off the edge: a button of the desktop
                 does not wrap its label, so the name is cut into lines by the width of the pane and each line is a button */}
             <Box flexDirection="column" flexShrink={1}>
-              {wrapTitle(task.title, (bodyCols - ROW_FIXED_COLS - (task.plan ? BADGE_COLS : 0)) / COLS_PER_CHAR).map((line, i) => (
-                <Button key={i === 0 ? `${key}-open` : `${key}-open-${i}`} plain dimColor={!isOpenList} onPress={() => void openTask($, room.cwd, c, task, isOpenList)}>
-                  {line}
-                </Button>
-              ))}
+              {nameLines(task.title, key, !isOpenList, !!task.plan, () => void openTask($, room.cwd, c, task, isOpenList))}
             </Box>
             {task.plan && (
               <Box flexShrink={0}>{planBadge(task.plan, `${key}-plan`)}</Box>

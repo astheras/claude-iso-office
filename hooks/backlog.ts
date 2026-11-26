@@ -1,4 +1,4 @@
-import type { BacklogCategory, BacklogTask, PlanProgress } from '../types'
+import type { BacklogCategory, BacklogTask, PlanEntry, PlanProgress } from '../types'
 
 /**
  * The backlog of a project: its tasks live in `agents/tasks/task_<category>.md`, one file per category, each task a
@@ -11,6 +11,18 @@ export const TASKS_DIR = 'agents/tasks'
 /** A task file's name: `task_` and the category. A name that does not look so is not read (README.md, notes, anything else). */
 export const isTaskFile = (name: string): boolean => /^task_[A-Za-z0-9_-]+\.md$/.test(name)
 
+/** Where in a project's folder its plans are: a folder to each theme, a `<name>-plan.md` in each. */
+export const PLANS_DIR = 'agents/architecture'
+
+/** A plan file's name. `-steps.md` files go with their plan and are not listed on their own. */
+export const isPlanFile = (name: string): boolean => /^[A-Za-z0-9_-]+-plan\.md$/.test(name)
+
+/** A folder of plans: a plain name. */
+export const isPlanFolder = (name: string): boolean => /^[A-Za-z0-9_-]+$/.test(name)
+
+/** The status line is cut to this many characters. */
+const STATUS_MAX = 180
+
 /** A title is cut to this many characters: a longer one is a paragraph, not a name. The pane wraps what is left. */
 const TITLE_MAX = 200
 
@@ -18,6 +30,17 @@ const MARK = /^- \[( |x|X)\]\s*(.*)$/
 
 /** The first letter capital, the rest as written. */
 const capital = (s: string) => (s === '' ? s : s[0]!.toUpperCase() + s.slice(1))
+
+/**
+ * What the copy button puts on the clipboard for a task: its name, the file it lies in with its number, and the plan it
+ * names, each with its full path, so that an agent given the text finds them without a search.
+ */
+export function taskCopyText(title: string, taskPath: string, n: number, isOpen: boolean, planPath?: string): string {
+  return [`Задача: ${title}`, `Файл задач: ${taskPath} (${isOpen ? 'відкрита' : 'закрита'}, №${n})`, ...(planPath ? [`План: ${planPath}`] : [])].join('\n')
+}
+
+/** What the copy button puts on the clipboard for a plan: its name and its file, with the full path. */
+export const planCopyText = (title: string, planPath: string): string => `План: ${title}\nФайл: ${planPath}`
 
 /**
  * A name cut into lines of at most `width` characters, at spaces; a word longer than a line is cut where the line ends. A
@@ -135,6 +158,48 @@ export function taskBody(text: string, isOpen: boolean, n: number): { title: str
 export function bodyAfterTitle(body: string): string {
   const m = /^\*\*.+?\*\*\s*/.exec(body)
   return m ? body.slice(m[0].length) : body
+}
+
+/**
+ * What the list says of a plan: its title (the heading without «План:»), the plan's own «Статус» line as it is written, cut
+ * short, and how far it has got where it says so (`stageProgress`).
+ */
+export function planInfo(fileName: string, text: string): PlanEntry {
+  const lines = text.split(/\r?\n/)
+  const heading = lines.find(l => l.startsWith('# '))?.slice(2).trim() ?? ''
+  const named = heading.replace(/^План\s*[:—–-]\s*/i, '').trim()
+  const fallback = fileName.replace(/-plan\.md$/, '').replace(/[_-]+/g, ' ')
+  const title = capital(named !== '' ? named : fallback)
+  const line = lines.find(l => l.startsWith('**Статус'))
+  let status: string | undefined
+  if (line) {
+    // «**Статус (2026-11-22): виконано.** Далі…»: what the bold part says after its colon, else what follows it
+    const bold = /^\*\*Статус([^*]*)\*\*/.exec(line)
+    const inside = bold ? bold[1]!.slice(bold[1]!.indexOf(':') + 1) : ''
+    const after = bold ? line.slice(bold[0].length) : line.replace(/^\*\*Статус[^:]*:?\s*/, '').replace(/\*\*/g, '')
+    const said = plainEntities((inside.trim() !== '' ? inside : after).replace(/[*`]/g, '')).replace(/\s+/g, ' ').trim()
+    if (said !== '') status = said.length > STATUS_MAX ? `${said.slice(0, STATUS_MAX - 1).trimEnd()}…` : said
+  }
+  const progress = stageProgress(text)
+  const isDone = isPlanDone(status, progress, lines)
+  return { file: fileName, title: title.length > TITLE_MAX ? `${title.slice(0, TITLE_MAX - 1).trimEnd()}…` : title, ...(status ? { status } : {}), ...(progress ? { progress } : {}), ...(isDone ? { isDone } : {}) }
+}
+
+/**
+ * Whether a plan says it is finished, in words it keeps to: its own «Далі» line has no stage left (all stages done); or its
+ * status begins with «зроблено», «виконано», «реалізовано» or «закрито», or says «план виконано / закрито / завершено»; or it
+ * says «КОД.a–КОД.b зроблено» with КОД.b the last stage the plan itself lists. A status that says less («узгоджено», «у коді»,
+ * a few stages done) is not taken for a finished plan: the plan stays in the list.
+ */
+function isPlanDone(status: string | undefined, progress: PlanProgress | undefined, lines: string[]): boolean {
+  if (progress && progress.done === progress.total) return true
+  if (!status) return false
+  if (/^(зроблено|виконано|реалізовано|закрито)(?![\p{L}])/iu.test(status) || /план (виконано|закрито|завершено)(?![\p{L}])/iu.test(status)) return true
+  // the last stage the plan lists, as «ЕЦ» and 11: a code is letters only, so it needs no escaping in a pattern
+  const heading = new RegExp(`^###\\s+(${CODE})\\s+[—–-]`)
+  const last = lines.flatMap(l => heading.exec(l)?.[1] ?? []).at(-1)
+  const parts = last === undefined ? null : /^(\p{L}+)\.(\d+)$/u.exec(last)
+  return parts !== null && new RegExp(`${parts[1]}\\.\\d+–${parts[1]}\\.${parts[2]}\\s+зроблено(?![\\p{L}])`, 'u').test(status)
 }
 
 // the code of a stage, as the plans write it: a few letters, a dot and a number («ВТ.3»)

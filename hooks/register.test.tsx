@@ -82,6 +82,10 @@ let taskReads = 0
 // the plans the tasks name, by path from the project's folder, and how many times a plan file was read
 let planFiles: Record<string, string> = {}
 let planReads = 0
+let planListings = 0
+// what the copy buttons put on the clipboard, and whether the clipboard refuses
+const copied: string[] = []
+let refuseCopy = false
 // the engine gives paths with its own separators: compared with forward slashes
 const slashed = (paths: string[]) => [...new Set(paths.map(d => d.split(String.fromCharCode(92)).join('/')))]
 
@@ -146,12 +150,28 @@ const engine = ($: any, on: any) => {
   on('clock.every', () => ({ value: { id: 'timer' } }))
   on('clock.after', () => ({ value: { id: 'after' } }))
   on('ui.status', () => ({ value: undefined }))
+  // the clipboard: what was put on it, and whether it takes
+  on('ui.copy', (_: unknown, e: any) => {
+    copied.push(String(e.text))
+    return { value: refuseCopy ? { isCopied: false, reason: 'no clipboard' } : { isCopied: true } }
+  })
   on('env.get', (_: unknown, e: any) => ({
     value:
       e.name === 'CLAUDE_CODE_HOST_SESSION_ID' ? OWN.sessionId : e.name === 'USERPROFILE' ? 'C:/Users/x' : e.name === 'CLAUDE_CONFIG_DIR' ? configDir : undefined,
   }))
   // the registry of running chats: session b is blocked on the person
   on('fs.list', (_: unknown, e: any) => {
+    // the project's plans: a folder to each theme, the made-up plan files in them, or no folder at all
+    const asked = slashed([String(e.path)])[0]!
+    const arch = asked.indexOf('/agents/architecture')
+    if (arch >= 0) {
+      planListings++
+      const names = Object.keys(planFiles)
+      if (names.length === 0) throw new Error('ENOENT')
+      const rest = asked.slice(arch + '/agents/architecture'.length).replace(/^\//, '')
+      if (rest === '') return { value: [...new Set(names.map(n => n.split('/')[2]!))].map(name => ({ name, kind: 'dir' })), }
+      return { value: names.filter(n => n.split('/')[2] === rest).map(n => ({ name: n.split('/')[3]!, kind: 'file' })) }
+    }
     // the project's task folder: made-up files, or no folder at all
     if (slashed([String(e.path)])[0]!.endsWith('/agents/tasks')) {
       taskReads++
@@ -217,6 +237,9 @@ const startedFresh = async ($: any, on: any, file?: string) => {
   taskReads = 0
   planFiles = {}
   planReads = 0
+  planListings = 0
+  copied.length = 0
+  refuseCopy = false
   engine($, on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await new Promise(r => (globalThis as any).setTimeout(r, 100))
@@ -939,7 +962,7 @@ const TASK_FILES = {
 }
 
 // a plan with four stages, two of them done: «Далі» names the third
-const DEMO_PLAN = '# План: демо\n\nДалі: ДЕ.2 — Виконання: сам\n\n## Етапи\n\n### ДЕ.0 — перший\n\n### ДЕ.1 — другий\n\n### ДЕ.2 — третій\n\n### ДЕ.3 — четвертий\n'
+const DEMO_PLAN = '# План: демо\n\n**Статус: узгоджено 2026-11-01; код не написано.** Решта.\n\nДалі: ДЕ.2 — Виконання: сам\n\n## Етапи\n\n### ДЕ.0 — перший\n\n### ДЕ.1 — другий\n\n### ДЕ.2 — третій\n\n### ДЕ.3 — четвертий\n'
 
 // two projects in the office, the first of them ticked in the filter
 const withTasks = async ($: any, on: any) => {
@@ -1164,5 +1187,184 @@ test('a task name wider than the pane goes on to the next lines, each a button t
   await ui.press({ key: 'task-task_band.md-o1-open-2' })
   expect(await ui.find({ type: 'Markdown' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: new RegExp('^' + name + '$') })).toBeDefined()
+  await ui.unmount()
+})
+
+// plans in two folders of the project's architecture notes
+const PLAN_FILES = {
+  'agents/architecture/ui/demo-plan.md': DEMO_PLAN,
+  'agents/architecture/ui/other-plan.md': '# План: інший\n\nбез статусу й етапів\n',
+  'agents/architecture/city-ai/coal-plan.md': '# План: вугілля\n\n**Статус (2026-11-22): виконано.** Усе.\n\nДалі: — план завершено\n\n### ВУ.0 — a\n\n### ВУ.1 — b\n',
+}
+
+test('the «Плани» tab is beside «Задачі», and lists the plans not finished grouped by folder, each with its status and how far it has got', async ($, on) => {
+  const ui = await withTasks($, on)
+  planFiles = PLAN_FILES
+  expect(await ui.find({ type: 'Button', key: 'tab-plans', text: /^Плани$/ })).toBeDefined()
+  await ui.press({ key: 'tab-plans' })
+  await pause(300)
+
+  expect(await ui.find({ type: 'Text', text: /my project · незавершених планів: 2/ })).toBeDefined()
+  // the groups are the folders, in order, in the accent of the theme; a count is of the plans not finished
+  const groups = (await ui.findAll({ type: 'Text', text: /^[a-z-]+ · \d+$/ })) as any[]
+  expect(groups.map(g => String(g.text))).toEqual(['city-ai · 0', 'ui · 2'])
+  expect(groups.every(g => g.props.color === 'claude')).toBe(true)
+  // a plan: its name a button, its status as the plan says it, how far it has got in blue
+  expect(await ui.find({ type: 'Button', text: /^Демо$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^узгоджено 2026-11-01; код не написано\.$/ })).toBeDefined()
+  const badges = (await ui.findAll({ type: 'Text', text: /^План \d+\/\d+$/ })) as any[]
+  expect(badges.map(b => String(b.text))).toEqual(['План 2/4'])
+  expect(badges.every(b => b.props.color === '#6F9BD1')).toBe(true)
+  // a plan that says nothing has a name and no more
+  expect(await ui.find({ type: 'Button', text: /^Інший$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('pressing a plan opens it as markdown in place of the list, and «← До списку» brings the list back', async ($, on) => {
+  const ui = await withTasks($, on)
+  planFiles = PLAN_FILES
+  await ui.press({ key: 'tab-plans' })
+  await pause(300)
+  await ui.press({ key: 'plan-ui-demo-plan.md-open' })
+
+  const heading: any = await ui.find({ type: 'Text', text: /^Демо$/ })
+  expect(heading?.props.size).toBe('heading')
+  const md: any = await ui.find({ type: 'Markdown' })
+  expect(String(md.props.text)).toContain('**Статус: узгоджено 2026-11-01; код не написано.** Решта.')
+  // its own «# План: …» heading is the pane's heading already
+  expect(String(md.props.text)).not.toContain('# План: демо')
+  expect(String(md.props.text)).toContain('### ДЕ.3 — четвертий')
+  expect(await ui.find({ type: 'Text', text: /^ui$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^План 2\/4$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /^Інший$/ })).toBeUndefined()
+
+  await ui.press({ key: 'plan-back' })
+  expect(await ui.find({ type: 'Markdown' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', text: /^Інший$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a project with no architecture folder says so; the tabs go from one to the other and keep what each had open', async ($, on) => {
+  const ui = await withTasks($, on)
+  planFiles = {}
+  await ui.press({ key: 'tab-plans' })
+  await pause(300)
+  expect(await ui.find({ type: 'Text', text: /У проєкті немає теки agents\/architecture/ })).toBeDefined()
+  // a task opened on the tasks tab is put away by going to the plans, and the plans are not drawn under it
+  await ui.press({ key: 'tab-tasks' })
+  await pause(100)
+  await ui.press({ key: 'task-task_band.md-o1-open' })
+  expect(await ui.find({ type: 'Markdown' })).toBeDefined()
+  await ui.press({ key: 'tab-plans' })
+  expect(await ui.find({ type: 'Markdown' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /У проєкті немає теки agents\/architecture/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the plans are listed once, not at every drawing, and a plan whose file has not changed is not read again', async ($, on) => {
+  const ui = await withTasks($, on)
+  planFiles = PLAN_FILES
+  await ui.press({ key: 'tab-plans' })
+  await pause(300)
+  const listings = planListings
+  const reads = planReads
+  expect(listings).toBeGreaterThan(0)
+  await ui.press({ key: 'plan-ui-demo-plan.md-open' })
+  await ui.press({ key: 'plan-back' })
+  await pause(100)
+  expect(planListings).toBe(listings)
+  // opening a plan reads its file once more, so that the text is as it is now; the list's own reading does not repeat
+  expect(planReads).toBe(reads + 1)
+  await ui.unmount()
+})
+
+test('a finished plan is folded under «Завершені · N» in its group, and a click opens the fold', async ($, on) => {
+  const ui = await withTasks($, on)
+  planFiles = PLAN_FILES
+  await ui.press({ key: 'tab-plans' })
+  await pause(300)
+
+  // the plan whose «Далі» says all stages are done is not in the list
+  expect(await ui.find({ type: 'Button', text: /^Вугілля$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /^Немає незавершених\.$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /^▸ Завершені · 1$/ })).toBeDefined()
+  // a group with no plan finished has no fold
+  expect(await ui.find({ type: 'Button', key: 'done-ui' })).toBeUndefined()
+
+  await ui.press({ key: 'done-city-ai' })
+  expect(await ui.find({ type: 'Button', text: /^▾ Завершені · 1$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /^Вугілля$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^виконано\.$/ })).toBeDefined()
+  expect((await ui.findAll({ type: 'Text', text: /^План 2\/2$/ })).length).toBe(1)
+  // a finished plan opens like any other
+  await ui.press({ key: 'plan-city-ai-coal-plan.md-open' })
+  expect(await ui.find({ type: 'Markdown' })).toBeDefined()
+  await ui.press({ key: 'plan-back' })
+  await ui.press({ key: 'done-city-ai' })
+  expect(await ui.find({ type: 'Button', text: /^Вугілля$/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('before the name of a task is a «copy» button: it puts the name, the full path of its file and of its plan on the clipboard', async ($, on) => {
+  const ui = await withTasks($, on)
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+  // a plain glyph button, and still no drawing on the tab
+  expect(await ui.findAll({ type: 'Svg' })).toHaveLength(0)
+  await ui.press({ key: 'task-task_band.md-o1-copy' })
+  expect(copied).toEqual([
+    'Задача: Перша задача\nФайл задач: D:\\work\\my project\\agents\\tasks\\task_band.md (відкрита, №1)\nПлан: D:\\work\\my project\\agents\\architecture\\ui\\demo-plan.md',
+  ])
+  // a task that names no plan gives two lines; a closed one says so
+  await ui.press({ key: 'task-task_ui.md-o1-copy' })
+  expect(copied[1]).toBe('Задача: Кнопка\nФайл задач: D:\\work\\my project\\agents\\tasks\\task_ui.md (відкрита, №1)')
+  await ui.press({ key: 'closed-task_band.md' })
+  await ui.press({ key: 'task-task_band.md-c1-copy' })
+  expect(copied[2]).toContain('(закрита, №1)')
+  await ui.unmount()
+})
+
+test('the opened task has its «copy» button too, and a clipboard that refuses is told under the tab', async ($, on) => {
+  const ui = await withTasks($, on)
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+  await ui.press({ key: 'task-task_band.md-o1-open' })
+  await ui.press({ key: 'task-open-copy' })
+  expect(copied).toHaveLength(1)
+  expect(copied[0]).toContain('Задача: Перша задача')
+  expect(copied[0]).toContain('agents\\architecture\\ui\\demo-plan.md')
+  refuseCopy = true
+  await ui.press({ key: 'task-open-copy' })
+  expect(await ui.find({ type: 'Text', text: /^Не вдалося скопіювати: no clipboard$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('before the name of a plan is a «copy» button too: its name and the full path of its file, in the list and in the plan itself', async ($, on) => {
+  const ui = await withTasks($, on)
+  planFiles = PLAN_FILES
+  await ui.press({ key: 'tab-plans' })
+  await pause(300)
+  expect(await ui.findAll({ type: 'Svg' })).toHaveLength(0)
+  await ui.press({ key: 'plan-ui-demo-plan.md-copy' })
+  expect(copied).toEqual(['План: Демо\nФайл: D:\\work\\my project\\agents\\architecture\\ui\\demo-plan.md'])
+  await ui.press({ key: 'plan-ui-demo-plan.md-open' })
+  await ui.press({ key: 'plan-open-copy' })
+  expect(copied[1]).toBe(copied[0])
+  await ui.unmount()
+})
+
+test('a row of a task or a plan is aligned to its top, so that the number, «copy» and the badge stand level with the first line of the name', async ($, on) => {
+  const ui = await withTasks($, on)
+  planFiles = PLAN_FILES
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+  const rows = (await ui.findAll({ type: 'Box' })).filter((b: any) => String(b.props.key ?? '').startsWith('task-task_band.md-o'))
+  expect(rows.length).toBeGreaterThan(0)
+  expect(rows.every((b: any) => b.props.alignItems === 'flex-start')).toBe(true)
+  await ui.press({ key: 'tab-plans' })
+  await pause(300)
+  const plans = (await ui.findAll({ type: 'Box' })).filter((b: any) => String(b.props.key ?? '').startsWith('plan-ui-'))
+  expect(plans.length).toBeGreaterThan(0)
+  expect(plans.every((b: any) => b.props.alignItems === 'flex-start')).toBe(true)
   await ui.unmount()
 })

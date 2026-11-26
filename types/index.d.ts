@@ -243,6 +243,33 @@ export type DetailState = {
 /** How far a plan has got: the stages done, of all its stages. */
 export type PlanProgress = { done: number; total: number }
 
+/** One plan of a project (`agents/architecture/<folder>/<name>-plan.md`) as the list shows it. */
+export type PlanEntry = {
+  /** the file's name */
+  file: string
+  title: string
+  /** the plan's own «Статус» line, as it says, cut short; absent when it has none */
+  status?: string
+  progress?: PlanProgress
+  /** the plan says it is finished (`isPlanDone`): the list folds it under the finished ones */
+  isDone?: true
+}
+
+/** The plans of one folder of the project's architecture notes. */
+export type PlanGroup = { folder: string; plans: PlanEntry[] }
+
+/** The plans of one project, as last read. */
+export type PlansState = {
+  /** the project's folder they were read from; '' before the first read */
+  cwd: string
+  groups: PlanGroup[]
+  /** the project has no `agents/architecture` folder, or none of it could be read */
+  isMissing?: boolean
+}
+
+/** A plan opened from the list: where it lies, and its text as markdown. */
+export type OpenPlan = { folder: string; file: string; title: string; body: string; progress?: PlanProgress }
+
 /**
  * One task of a project's backlog: its number in its list, and its name. A task that names a plan carries the plan's path
  * until the plan is read (`planFile`), then how far it has got (`plan`, absent when the plan does not say).
@@ -265,6 +292,8 @@ export type OpenTask = {
   title: string
   body: string
   plan?: PlanProgress
+  /** the path of the plan the task names, from the project's folder */
+  planFile?: string
 }
 
 /** The backlog of one project, as last read. */
@@ -291,11 +320,13 @@ export type View = {
   /** how the work is drawn: the galaxies (the default), the isometric office, or nothing (the lists alone) */
   theme?: ThemeChoice
   /** the pane's tab: the picture with its lists (the default), the project's tasks, the legend that explains every state, or the settings */
-  tab?: 'main' | 'tasks' | 'legend' | 'settings'
+  tab?: 'main' | 'tasks' | 'plans' | 'legend' | 'settings'
   /** the tasks tab: the project it shows, kept so that the tab does not depend on the office that is polled all the time */
   tasksRoom?: TasksRoom
   /** the tasks tab: the task whose text is open instead of the table */
   task?: OpenTask
+  /** the plans tab: the plan whose text is open instead of the list */
+  plan?: OpenPlan
   /** the tasks tab: the rules of keeping tasks («i») are open */
   isRulesOpen?: boolean
   /** the tasks tab: the categories whose closed tasks are open (file names) */
@@ -314,6 +345,6 @@ export type Office = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'iso-office': { memory: Shaped<Memory>; office: Shaped<Office>; view: Shaped<View>; detail: Shaped<DetailState>; errors: Shaped<ErrorCache>; sketches: Shaped<SketchCache>; backlog: Shaped<BacklogState> }
+    'iso-office': { memory: Shaped<Memory>; office: Shaped<Office>; view: Shaped<View>; detail: Shaped<DetailState>; errors: Shaped<ErrorCache>; sketches: Shaped<SketchCache>; backlog: Shaped<BacklogState>; plans: Shaped<PlansState> }
   }
 }

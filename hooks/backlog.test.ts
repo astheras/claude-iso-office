@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { BACKLOG_RULES, bodyAfterTitle, isTaskFile, parseBacklog, planPathOf, stageProgress, taskBody, taskTitle, wrapTitle } from './backlog'
+import { BACKLOG_RULES, bodyAfterTitle, isPlanFile, isPlanFolder, isTaskFile, parseBacklog, planCopyText, planInfo, planPathOf, stageProgress, taskBody, taskCopyText, taskTitle, wrapTitle } from './backlog'
 
 const FILE = [
   '# Задачі: банди й бандити',
@@ -140,4 +140,73 @@ test('a name is cut into lines at spaces, none longer than the width, and a word
   const t = 'Буксири взаємно закривають ділянки, коли на одній лінії стали кілька составів'
   expect(wrapTitle(t, 20).join(' ')).toBe(t)
   expect(wrapTitle(t, 20).every(l => l.length <= 20)).toBe(true)
+})
+
+test('only <name>-plan.md files in a plain folder are plans', () => {
+  expect(isPlanFile('fatigue-plan.md')).toBe(true)
+  expect(isPlanFile('fatigue-steps.md')).toBe(false)
+  expect(isPlanFile('README.md')).toBe(false)
+  expect(isPlanFile('a b-plan.md')).toBe(false)
+  expect(isPlanFile('../x-plan.md')).toBe(false)
+  expect(isPlanFolder('city-ai')).toBe(true)
+  expect(isPlanFolder('..')).toBe(false)
+  expect(isPlanFolder('a/b')).toBe(false)
+})
+
+test('a plan says its title, its own «Статус» line, and how far it has got', () => {
+  const text = '# План: втома персонажа\n\n**Статус: зроблено 2026-11-21 (ВТ.0–ВТ.5, план виконано; код не закомічено).** Шкала втоми.\n\nДалі: ВТ.1 — Виконання: сам\n\n### ВТ.0 — a\n\n### ВТ.1 — b\n\n### ВТ.2 — c\n'
+  expect(planInfo('fatigue-plan.md', text)).toEqual({
+    file: 'fatigue-plan.md',
+    title: 'Втома персонажа',
+    status: 'зроблено 2026-11-21 (ВТ.0–ВТ.5, план виконано; код не закомічено).',
+    progress: { done: 1, total: 3 },
+    // its status begins with «зроблено»: the plan is finished, whatever the «Далі» line says of the stages
+    isDone: true,
+  })
+})
+
+test('the status is what the bold part says after its colon, else what follows it, cut short; no line, no status', () => {
+  expect(planInfo('a-plan.md', '# План\n\n**Статус (2026-11-22): виконано.** Решта тексту.\n').status).toBe('виконано.')
+  expect(planInfo('a-plan.md', '# План\n\n**Статус:** узгоджено, коду немає.\n').status).toBe('узгоджено, коду немає.')
+  expect(planInfo('a-plan.md', '# План\n\n**Статус: ' + 'слово '.repeat(60) + '**\n').status?.length).toBe(180)
+  const none = planInfo('some-name_plan.md'.replace('_', '-'), '# Інше\n\nбез рядка\n')
+  expect(none.status).toBeUndefined()
+  expect(none.progress).toBeUndefined()
+  expect(none.title).toBe('Інше')
+})
+
+test('a plan with no heading is named by its file', () => {
+  expect(planInfo('coal-delivery-plan.md', 'без заголовка').title).toBe('Coal delivery')
+})
+
+const stages = (last: number, prefix = 'ЕЦ') => Array.from({ length: last + 1 }, (_, i) => `### ${prefix}.${i} — крок\n`).join('\n')
+
+test('a plan is finished when it says so in the words it keeps to, and not when it says less', () => {
+  const done = (status: string, body = '') => planInfo('a-plan.md', `# План\n\n**Статус: ${status}**\n\n${body}`).isDone === true
+  // its own «Далі» line has no stage left
+  expect(planInfo('a-plan.md', '# План\n\nДалі: — план завершено\n\n### АП.0 — a\n').isDone).toBe(true)
+  // the status begins with the word, or says «план виконано»
+  expect(done('зроблено 2026-11-10 (ОУ.0–ОУ.8).')).toBe(true)
+  expect(done('виконано, МД.0–МД.9.')).toBe(true)
+  expect(done('закрито 2026-11-18 висновком.')).toBe(true)
+  expect(done('узгоджено 2026-10-31; план виконано: АП.0–АП.6.')).toBe(true)
+  // «КОД.a–КОД.b зроблено» with КОД.b the last stage the plan lists
+  expect(done('ЕЦ.0–ЕЦ.11 зроблено 2026-11-08 (тести).', stages(11))).toBe(true)
+  expect(done('ЕЦ.0–ЕЦ.8 зроблено 2026-11-08.', stages(11))).toBe(false)
+  expect(done('ЕЦ.0–ЕЦ.11 зроблено 2026-11-08.')).toBe(false)
+  // less than that is not finished
+  expect(done('узгоджено 2026-11-14.')).toBe(false)
+  expect(done('у коді.')).toBe(false)
+  expect(done('зробленоНе слово')).toBe(false)
+  expect(done('відкладено (рішення користувача): план не виконується.')).toBe(false)
+  expect(planInfo('a-plan.md', '# План\n\nбез статусу\n').isDone).toBeUndefined()
+  expect(planInfo('a-plan.md', '# План\n\nДалі: ВТ.1 — x\n\n### ВТ.0 — a\n\n### ВТ.1 — b\n').isDone).toBeUndefined()
+})
+
+test('what is copied for a task is its name, its file with the number, and its plan, each with its path; for a plan, its name and file', () => {
+  expect(taskCopyText('Назва', '/p/agents/tasks/task_a.md', 3, true, '/p/agents/architecture/x/y-plan.md')).toBe(
+    'Задача: Назва\nФайл задач: /p/agents/tasks/task_a.md (відкрита, №3)\nПлан: /p/agents/architecture/x/y-plan.md',
+  )
+  expect(taskCopyText('Назва', '/p/agents/tasks/task_a.md', 1, false)).toBe('Задача: Назва\nФайл задач: /p/agents/tasks/task_a.md (закрита, №1)')
+  expect(planCopyText('Втома', '/p/agents/architecture/character/fatigue-plan.md')).toBe('План: Втома\nФайл: /p/agents/architecture/character/fatigue-plan.md')
 })
