@@ -76,6 +76,12 @@ let settingsFile: string | undefined
 // sessions of other projects, added to the list for the tests of the filter
 let more: unknown[] = []
 const written: { path: string; text: string }[] = []
+// the task files of the chosen project as they lie in its agents/tasks folder (undefined: there is no such folder), and how often it was read
+let taskFiles: Record<string, string> | undefined
+let taskReads = 0
+// the plans the tasks name, by path from the project's folder, and how many times a plan file was read
+let planFiles: Record<string, string> = {}
+let planReads = 0
 // the engine gives paths with its own separators: compared with forward slashes
 const slashed = (paths: string[]) => [...new Set(paths.map(d => d.split(String.fromCharCode(92)).join('/')))]
 
@@ -146,10 +152,30 @@ const engine = ($: any, on: any) => {
   }))
   // the registry of running chats: session b is blocked on the person
   on('fs.list', (_: unknown, e: any) => {
+    // the project's task folder: made-up files, or no folder at all
+    if (slashed([String(e.path)])[0]!.endsWith('/agents/tasks')) {
+      taskReads++
+      if (!taskFiles) throw new Error('ENOENT')
+      return { value: [...Object.keys(taskFiles).map(name => ({ name, kind: 'file' })), { name: 'archive', kind: 'dir' }] }
+    }
     listed.push(String(e.path))
     return { value: [{ name: '1.json', kind: 'file' }, { name: '1.key', kind: 'file' }] }
   })
+  // the time of a file: the same for ever, so that a plan is read once
+  on('fs.stat', () => ({ value: { kind: 'file', size: 1, mtimeMs: 1000, isLink: false } }))
   on('fs.read', (_: unknown, e: any) => {
+    const slashedPath = slashed([String(e.path)])[0]!
+    if (slashedPath.includes('/agents/architecture/')) {
+      planReads++
+      const plan = planFiles[slashedPath.slice(slashedPath.indexOf('agents/architecture/'))]
+      if (plan === undefined) throw new Error('ENOENT')
+      return { value: plan }
+    }
+    if (slashed([String(e.path)])[0]!.includes('/agents/tasks/')) {
+      const text = taskFiles?.[slashed([String(e.path)])[0]!.split('/').pop()!]
+      if (text === undefined) throw new Error('ENOENT')
+      return { value: text }
+    }
     if (String(e.path).endsWith('iso-office.json')) {
       if (settingsFile === undefined) throw new Error('ENOENT')
       return { value: settingsFile }
@@ -187,6 +213,10 @@ const startedFresh = async ($: any, on: any, file?: string) => {
   settingsFile = file
   written.length = 0
   more = []
+  taskFiles = undefined
+  taskReads = 0
+  planFiles = {}
+  planReads = 0
   engine($, on)
   await $.session.start({ cwd: '/', surface: 'desktop', isInteractive: true })
   await new Promise(r => (globalThis as any).setTimeout(r, 100))
@@ -898,4 +928,241 @@ test('the settings file is kept in the folder CLAUDE_CONFIG_DIR names', async ($
   } finally {
     configDir = undefined
   }
+})
+
+// made-up task files: the open ones first, the closed ones after, a sub-point that is no task of its own
+const TASK_FILES = {
+  'task_band.md':
+    '# Задачі: банди\n\n## Відкриті\n\n- [ ] **Перша задача.** Де: екран. Що: суть. Як: зміна. План — `agents/architecture/ui/demo-plan.md`.\n  - [ ] підпункт\n\n  Другий абзац задачі.\n- [ ] **Друга задача.** Де: кнопка. План `agents/architecture/ui/missing-plan.md`.\n\n## Закриті\n\n- [x] **Стара задача.** Закрито.\n',
+  'task_ui.md': '# Задачі: інтерфейс\n\n## Відкриті\n\n- [ ] **Кнопка.** Де: панель.\n\n## Закриті\n\nНемає.\n',
+  'README.md': '- [ ] **Не категорія.** Це не файл задач.\n',
+}
+
+// a plan with four stages, two of them done: «Далі» names the third
+const DEMO_PLAN = '# План: демо\n\nДалі: ДЕ.2 — Виконання: сам\n\n## Етапи\n\n### ДЕ.0 — перший\n\n### ДЕ.1 — другий\n\n### ДЕ.2 — третій\n\n### ДЕ.3 — четвертий\n'
+
+// two projects in the office, the first of them ticked in the filter
+const withTasks = async ($: any, on: any) => {
+  await startedFresh($, on)
+  taskFiles = TASK_FILES
+  planFiles = { 'agents/architecture/ui/demo-plan.md': DEMO_PLAN }
+  more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\\work\\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  await $.command.run({ command: 'office', args: 'theme none' })
+  await new Promise(r => (globalThis as any).setTimeout(r, 400))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await ui.press({ key: 'filter-toggle' })
+  await ui.press({ key: 'filter-d:/work/my project' })
+  return ui
+}
+
+const pause = (ms: number) => new Promise(r => (globalThis as any).setTimeout(r, ms))
+
+test('with one project in the office and nothing chosen there is no «Задачі» tab', async ($, on) => {
+  await startedFresh($, on)
+  taskFiles = TASK_FILES
+  await $.command.run({ command: 'office', args: 'theme none' })
+  await pause(400)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Button', key: 'tab-tasks' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', text: /^Огляд$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the «Задачі» tab is there only while one project is chosen alone', async ($, on) => {
+  const ui = await withTasks($, on)
+  expect(await ui.find({ type: 'Button', key: 'tab-tasks' })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /^Задачі$/ })).toBeDefined()
+  // two projects ticked: no tab
+  await ui.press({ key: 'filter-d:/work/other' })
+  expect(await ui.find({ type: 'Button', key: 'tab-tasks' })).toBeUndefined()
+  // the other one alone: the tab is there too
+  await ui.press({ key: 'filter-d:/work/my project' })
+  expect(await ui.find({ type: 'Button', key: 'tab-tasks' })).toBeDefined()
+  await ui.press({ key: 'filter-all' })
+  expect(await ui.find({ type: 'Button', key: 'tab-tasks' })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the tasks are a table of number and name, grouped by category, the closed ones folded', async ($, on) => {
+  const ui = await withTasks($, on)
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+
+  expect(await ui.find({ type: 'Text', text: /^№$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Назва$/ })).toBeDefined()
+  // the name of a group stands out in the theme's accent
+  expect(((await ui.find({ type: 'Text', text: /^Банди · 2$/ })) as any)?.props.color).toBe('claude')
+  expect(await ui.find({ type: 'Text', text: /^Інтерфейс · 1$/ })).toBeDefined()
+  // a name is a button: pressing it opens the task
+  expect(await ui.find({ type: 'Button', text: /^Перша задача$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /^Друга задача$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /^Кнопка$/ })).toBeDefined()
+  // a sub-point is no task, and a file that is no category is not read
+  expect(await ui.find({ type: 'Button', text: /підпункт/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', text: /Не категорія/ })).toBeUndefined()
+  // a category with no closed task has no fold
+  expect(await ui.find({ type: 'Button', key: 'closed-task_ui.md' })).toBeUndefined()
+
+  expect(await ui.find({ type: 'Button', text: /^Стара задача$/ })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', text: /^▸ Закриті · 1$/ })).toBeDefined()
+  await ui.press({ key: 'closed-task_band.md' })
+  expect(await ui.find({ type: 'Button', text: /^Стара задача$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /^▾ Закриті · 1$/ })).toBeDefined()
+  await ui.press({ key: 'closed-task_band.md' })
+  expect(await ui.find({ type: 'Button', text: /^Стара задача$/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a task that names a plan with stages and a «Далі» line shows «План n/m» in blue; one with no such plan shows nothing', async ($, on) => {
+  const ui = await withTasks($, on)
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+  const badges = await ui.findAll({ type: 'Text', text: /^План \d+\/\d+$/ })
+  expect(badges.map((b: any) => b.text)).toEqual(['План 2/4'])
+  expect((badges[0] as any).props.color).toBe('#6F9BD1')
+  // the plan that is not there, and the task that names none, have no badge
+  expect(planReads).toBeGreaterThan(0)
+  await ui.unmount()
+})
+
+test('pressing a name opens the task as markdown in place of the table, and «← До таблиці» brings the table back', async ($, on) => {
+  const ui = await withTasks($, on)
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+  await ui.press({ key: 'task-task_band.md-o1-open' })
+
+  // the name is a heading of its own, a step larger, and the text goes on a row below it, without the name
+  const heading: any = await ui.find({ type: 'Text', text: /^Перша задача$/ })
+  expect(heading?.props.size).toBe('heading')
+  const md: any = await ui.find({ type: 'Markdown' })
+  expect(md).toBeDefined()
+  expect(String(md.props.text).startsWith('Де: екран. Що: суть.')).toBe(true)
+  expect(String(md.props.text)).not.toContain('**Перша задача.**')
+  // the sub-point and the second paragraph come with it, taken back to the left edge
+  expect(String(md.props.text)).toContain('\n- [ ] підпункт')
+  expect(String(md.props.text)).toContain('\nДругий абзац задачі.')
+  expect(await ui.find({ type: 'Button', text: /^← До таблиці$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Банди · відкрита · 1$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^План 2\/4$/ })).toBeDefined()
+  // the table is not under it
+  expect(await ui.find({ type: 'Button', text: /^Друга задача$/ })).toBeUndefined()
+
+  await ui.press({ key: 'task-back' })
+  expect(await ui.find({ type: 'Markdown' })).toBeUndefined()
+  expect(await ui.find({ type: 'Button', text: /^Друга задача$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a closed task opens too, and a task that is gone from its file is told, with the table left', async ($, on) => {
+  const ui = await withTasks($, on)
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+  await ui.press({ key: 'closed-task_band.md' })
+  await ui.press({ key: 'task-task_band.md-c1-open' })
+  expect(await ui.find({ type: 'Text', text: /^Стара задача$/ })).toBeDefined()
+  expect(String(((await ui.find({ type: 'Markdown' })) as any).props.text)).toBe('Закрито.')
+  expect(await ui.find({ type: 'Text', text: /^Банди · закрита · 1$/ })).toBeDefined()
+  await ui.press({ key: 'task-back' })
+
+  // the file is edited meanwhile: the task is no more there
+  taskFiles = { ...TASK_FILES, 'task_band.md': '# Задачі: банди\n\n## Відкриті\n\nНемає.\n' }
+  await ui.press({ key: 'task-task_band.md-o1-open' })
+  expect(await ui.find({ type: 'Markdown' })).toBeUndefined()
+  expect(await ui.find({ type: 'Text', text: /Не вдалося відкрити задачу: файл змінився/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', text: /^Друга задача$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('«i» opens the rules of keeping tasks for the agent, and closes them', async ($, on) => {
+  const ui = await withTasks($, on)
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+  // a plain text button, and no drawing anywhere on the tab: a drawing made anew at each redraw moved the window
+  expect(await ui.find({ type: 'Button', key: 'rules-toggle', text: /^ⓘ$/ })).toBeDefined()
+  expect(await ui.findAll({ type: 'Svg' })).toHaveLength(0)
+  expect(await ui.find({ type: 'Text', text: /agents\/tasks\/task_<категорія>\.md/ })).toBeUndefined()
+
+  await ui.press({ key: 'rules-toggle' })
+  expect(await ui.find({ type: 'Text', text: /^Як організувати задачі \(для агента\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /agents\/tasks\/task_<категорія>\.md/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /«План n\/m»/ })).toBeDefined()
+  await ui.press({ key: 'rules-toggle' })
+  expect(await ui.find({ type: 'Text', text: /agents\/tasks\/task_<категорія>\.md/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a project with no agents/tasks folder says so and still has «i»; the folder is read once, not at every drawing', async ($, on) => {
+  const ui = await withTasks($, on)
+  taskFiles = undefined
+  taskReads = 0
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+  expect(await ui.find({ type: 'Text', text: /У проєкті немає теки agents\/tasks/ })).toBeDefined()
+  expect(taskReads).toBe(1)
+  await ui.press({ key: 'rules-toggle' })
+  await ui.press({ key: 'rules-toggle' })
+  await pause(100)
+  expect(taskReads).toBe(1)
+  expect(await ui.find({ type: 'Button', key: 'rules-toggle' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a plan is read once while its file is not changed, however many times the pane is drawn', async ($, on) => {
+  const ui = await withTasks($, on)
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+  const first = planReads
+  expect(first).toBeGreaterThan(0)
+  await ui.press({ key: 'rules-toggle' })
+  await ui.press({ key: 'rules-toggle' })
+  await pause(100)
+  expect(planReads).toBe(first)
+  await ui.unmount()
+})
+
+test('a folder with no task in it is told apart from a missing one', async ($, on) => {
+  const ui = await withTasks($, on)
+  taskFiles = { 'task_a.md': '# Задачі: x\n\n## Відкриті\n\nНемає.\n\n## Закриті\n\nНемає.\n' }
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+  expect(await ui.find({ type: 'Text', text: /немає жодної задачі/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /немає теки/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('the tasks tab shows nothing of the office, and stands where it was once the project has gone quiet', async ($, on) => {
+  const ui = await withTasks($, on)
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+  expect(await ui.find({ type: 'Text', text: /Chat A|Chat B|Проєкти:/ })).toBeUndefined()
+  more = []
+  await pause(100)
+  expect(await ui.find({ type: 'Button', text: /^Перша задача$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a task name wider than the pane goes on to the next lines, each a button that opens the task', async ($, on) => {
+  const ui = await withTasks($, on)
+  const name = 'Буксири взаємно закривають ділянки, коли на одній лінії стали кілька составів поспіль і жоден не їде'
+  taskFiles = { 'task_band.md': `# Задачі: банди
+
+## Відкриті
+
+- [ ] **${name}.** Де: екран.
+- [ ] **Коротка.** Де: x.
+` }
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+  // the pane is 60 cells wide: a line takes about (60 - 6) / 1.25 characters, so the name is in three lines
+  const lines = (await ui.findAll({ type: 'Button' })).filter((b: any) => String(b.props.key ?? '').startsWith('task-task_band.md-o1-open'))
+  expect(lines.length).toBeGreaterThanOrEqual(3)
+  expect(lines.map((b: any) => String(b.text)).join(' ')).toBe(name)
+  expect(lines.every((b: any) => String(b.text).length <= 43)).toBe(true)
+  // a short name stays in one
+  expect((await ui.findAll({ type: 'Button' })).filter((b: any) => String(b.props.key ?? '').startsWith('task-task_band.md-o2-open'))).toHaveLength(1)
+  // pressing a later line opens the same task
+  await ui.press({ key: 'task-task_band.md-o1-open-2' })
+  expect(await ui.find({ type: 'Markdown' })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: new RegExp('^' + name + '$') })).toBeDefined()
+  await ui.unmount()
 })

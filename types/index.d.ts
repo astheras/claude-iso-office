@@ -240,6 +240,42 @@ export type DetailState = {
   data?: Detail
 }
 
+/** How far a plan has got: the stages done, of all its stages. */
+export type PlanProgress = { done: number; total: number }
+
+/**
+ * One task of a project's backlog: its number in its list, and its name. A task that names a plan carries the plan's path
+ * until the plan is read (`planFile`), then how far it has got (`plan`, absent when the plan does not say).
+ */
+export type BacklogTask = { n: number; title: string; planFile?: string; plan?: PlanProgress }
+
+/** One category file of a backlog (`agents/tasks/task_<category>.md`): its name, and its tasks, open and closed. */
+export type BacklogCategory = { file: string; title: string; open: BacklogTask[]; closed: BacklogTask[] }
+
+/** The project whose tasks the tab shows: its key and name in the office, and the folder its tasks are read from. */
+export type TasksRoom = { key: string; name: string; cwd: string }
+
+/** A task opened from the table: where it lies, and its whole text as markdown. */
+export type OpenTask = {
+  file: string
+  /** the category's name */
+  category: string
+  isOpen: boolean
+  n: number
+  title: string
+  body: string
+  plan?: PlanProgress
+}
+
+/** The backlog of one project, as last read. */
+export type BacklogState = {
+  /** the project's folder it was read from; '' before the first read */
+  cwd: string
+  categories: BacklogCategory[]
+  /** the project has no `agents/tasks` folder, or none of it could be read */
+  isMissing?: boolean
+}
+
 /** What the pane shows: the chosen rooms (none chosen: all), and the picked worker. */
 export type View = {
   /** keys of the projects the filter keeps; none: the whole office */
@@ -254,8 +290,16 @@ export type View = {
   debug: boolean
   /** how the work is drawn: the galaxies (the default), the isometric office, or nothing (the lists alone) */
   theme?: ThemeChoice
-  /** the pane's tab: the picture with its lists (the default), the legend that explains every state, or the settings */
-  tab?: 'main' | 'legend' | 'settings'
+  /** the pane's tab: the picture with its lists (the default), the project's tasks, the legend that explains every state, or the settings */
+  tab?: 'main' | 'tasks' | 'legend' | 'settings'
+  /** the tasks tab: the project it shows, kept so that the tab does not depend on the office that is polled all the time */
+  tasksRoom?: TasksRoom
+  /** the tasks tab: the task whose text is open instead of the table */
+  task?: OpenTask
+  /** the tasks tab: the rules of keeping tasks («i») are open */
+  isRulesOpen?: boolean
+  /** the tasks tab: the categories whose closed tasks are open (file names) */
+  closedOpen?: string[]
 }
 
 /** What the person may choose to see: no picture at all, the isometric office, or the galaxies. */
@@ -270,6 +314,6 @@ export type Office = {
 
 declare module 'claude-code' {
   interface PluginState {
-    'iso-office': { memory: Shaped<Memory>; office: Shaped<Office>; view: Shaped<View>; detail: Shaped<DetailState>; errors: Shaped<ErrorCache>; sketches: Shaped<SketchCache> }
+    'iso-office': { memory: Shaped<Memory>; office: Shaped<Office>; view: Shaped<View>; detail: Shaped<DetailState>; errors: Shaped<ErrorCache>; sketches: Shaped<SketchCache>; backlog: Shaped<BacklogState> }
   }
 }

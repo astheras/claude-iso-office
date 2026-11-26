@@ -1,8 +1,9 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, Timer } from 'claude-code'
 
-import type { Detail, DetailState, ErrorCache, Memory, Office, RawSession, Room, SketchCache, ThemeChoice, View, Worker } from '../types'
+import type { BacklogCategory, BacklogState, BacklogTask, Detail, DetailState, ErrorCache, Memory, Office, PlanProgress, RawSession, Room, SketchCache, TasksRoom, ThemeChoice, View, Worker } from '../types'
 import { hasLiveAgent } from './agents'
+import { BACKLOG_RULES, bodyAfterTitle, isTaskFile, parseBacklog, stageProgress, TASKS_DIR, taskBody, wrapTitle } from './backlog'
 import { ack, ago, agoText, byProject, classify, emptyMemory, GROUP_COLOR, GROUP_MARK, groupSessions, parseSessions, RED, summary, WORD } from './data'
 import type { Group } from './data'
 import { askText, decisionText, detailRows, detailScript, mcpName, parseDetail, tasksText, waitsText } from './detail'
@@ -41,8 +42,11 @@ const office = atom({ plugin: 'iso-office', key: 'office' } as const, { at: 0, r
   shape: 'office-2',
 })
 const view = atom({ plugin: 'iso-office', key: 'view' } as const, { rooms: [], selected: '', note: '', debug: false } as View, {
-  shape: 'view-5',
+  shape: 'view-7',
 })
+
+// the tasks of the one project that is chosen, as last read from its agents/tasks folder
+const backlog = atom({ plugin: 'iso-office', key: 'backlog' } as const, { cwd: '', categories: [] } as BacklogState, { shape: 'backlog-2' })
 
 const detail = atom({ plugin: 'iso-office', key: 'detail' } as const, { id: '', at: 0, loading: false } as DetailState, {
   shape: 'detail-1',
@@ -58,6 +62,17 @@ const sketches = atom({ plugin: 'iso-office', key: 'sketches' } as const, {} as 
 const DETAIL_TTL_MS = 30000
 // ...and sooner while one of its helper agents is at work, so that «what it is doing» is not half a minute late
 const LIVE_DETAIL_TTL_MS = 8000
+
+// the tasks are read again when older than this, while the tab is drawn: the files change only when someone edits them
+const BACKLOG_TTL_MS = 30000
+// the cells a task row keeps for the number and the gaps, for the badge beside a name, and how many cells a character of a
+// name takes on the average (measured on the desktop: a name of 70 characters fills 585 px, 78 cells): a line is cut a little
+// short of the pane's edge, never past it
+const ROW_FIXED_COLS = 6
+const BADGE_COLS = 12
+const COLS_PER_CHAR = 1.25
+// «План n/m» on a task: a soft blue that reads on a light and on a dark theme
+const PLAN_COLOR = '#6F9BD1'
 
 // a poll that has not answered in this long is taken for lost, so one hung call cannot stop the office for good
 const STUCK_MS = 20000
@@ -82,6 +97,10 @@ let isSketching = false
 // when each chat's transcript was last read for its task list: a running chat is not read at every poll
 const sketchReadAt = new Map<string, number>()
 let lastRenderPollAt = 0
+// which project's tasks were asked for last, and when: kept here, as a write to the pane's state would redraw it
+let backlogCwd = ''
+let backlogReadAt = 0
+let isReadingBacklog = false
 let pollStartedAt = 0
 let lastPollAt = 0
 let ticker: Timer | undefined
@@ -425,6 +444,123 @@ const toggleFilter = ($: EngineInterface) => update($, view, v => ({ ...v, isFil
 
 const goTab = ($: EngineInterface, tab: NonNullable<View['tab']>) => update($, view, v => ({ ...v, tab, note: '' }))
 
+/** Opens the rules of keeping tasks on the tasks tab, or closes them. */
+const toggleRules = ($: EngineInterface) => update($, view, v => ({ ...v, isRulesOpen: !v.isRulesOpen }))
+
+/** Opens a category's closed tasks on the tasks tab, or folds them. */
+const toggleClosed = ($: EngineInterface, file: string) =>
+  update($, view, v => {
+    const opened = v.closedOpen ?? []
+    return { ...v, closedOpen: opened.includes(file) ? opened.filter(f => f !== file) : [...opened, file] }
+  })
+
+/** Opens the tasks tab on a project, at its table. */
+const openTasks = ($: EngineInterface, room: TasksRoom) =>
+  update($, view, v => {
+    const { task: _task, ...rest } = v
+    return { ...rest, tab: 'tasks', tasksRoom: room, note: '' }
+  })
+
+/** Puts the task's text away and shows the table again. */
+const closeTask = ($: EngineInterface) =>
+  update($, view, v => {
+    const { task: _task, ...rest } = v
+    return { ...rest, note: '' }
+  })
+
+/** A folder as the engine takes it: forward slashes, no slash at the end. */
+const folderOf = (cwd: string) => cwd.replace(/\\/g, '/').replace(/\/+$/, '')
+
+/** Control characters other than a tab and a new line are not drawn by a markdown block. */
+const plainMarkdown = (s: string) => s.replace(/[\u0000-\u0008\u000B-\u001F\u007F]/g, '').slice(0, 20000)
+
+/**
+ * Shows a task's whole text instead of the table. The file is read again, so the text is as it is now, and only the one task
+ * is kept in the pane's state. A file that has changed so that the task is gone is told, and the table stands.
+ */
+async function openTask($: EngineInterface, cwd: string, category: BacklogCategory, task: BacklogTask, isOpen: boolean) {
+  try {
+    if (!isTaskFile(category.file)) throw new Error('назва файлу не розпізнана')
+    const found = taskBody(await $.fs.read(`${folderOf(cwd)}/${TASKS_DIR}/${category.file}`), isOpen, task.n)
+    if (!found) throw new Error('файл змінився, задачі там уже немає')
+    await update($, view, v => ({
+      ...v,
+      note: '',
+      task: { file: category.file, category: category.title, isOpen, n: task.n, title: found.title, body: plainMarkdown(found.body), ...(task.plan ? { plan: task.plan } : {}) },
+    }))
+  } catch (err) {
+    await update($, view, v => ({ ...v, note: `Не вдалося відкрити задачу: ${String(err instanceof Error ? err.message : err).slice(0, 100)}` }))
+  }
+}
+
+// how far each plan has got, by its path, and the time of its file when it was read: a plan is read again only when it changed
+const planCache = new Map<string, { at: number; progress: PlanProgress | undefined }>()
+
+/** How far a plan of the project has got, or nothing when the file is not there or does not say. */
+async function planProgressOf($: EngineInterface, cwd: string, planFile: string): Promise<PlanProgress | undefined> {
+  const path = `${folderOf(cwd)}/${planFile}`
+  try {
+    // no time of the file known: it is read every time
+    let at = -1
+    try {
+      at = (await $.fs.stat(path)).mtimeMs
+    } catch {
+      // the file may be gone: the read below says so
+    }
+    const held = planCache.get(path)
+    if (held && at >= 0 && held.at === at) return held.progress
+    const progress = stageProgress(await $.fs.read(path))
+    planCache.set(path, { at, progress })
+    return progress
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Reads a project's tasks: every `agents/tasks/task_<category>.md` in its folder, and for a task that names a plan, how far
+ * the plan has got. A folder that is not there, or a file that cannot be read, is skipped and the rest stands; with no folder
+ * the tab says so. Written to the pane only when it differs from what it holds, as every write draws it again.
+ */
+async function loadBacklog($: EngineInterface, cwd: string) {
+  isReadingBacklog = true
+  try {
+    const dir = `${folderOf(cwd)}/${TASKS_DIR}`
+    let categories: BacklogCategory[] = []
+    let isMissing = false
+    try {
+      const files = (await $.fs.list(dir)).filter(f => f.kind === 'file' && isTaskFile(f.name)).sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+      const parsed = await Promise.all(
+        files.map(async f => {
+          try {
+            return parseBacklog(f.name, await $.fs.read(`${dir}/${f.name}`))
+          } catch {
+            // a file that is just removed or half written: skip it
+            return undefined
+          }
+        }),
+      )
+      categories = parsed.filter((c): c is BacklogCategory => c !== undefined)
+    } catch {
+      isMissing = true
+    }
+    // the plans the tasks name, each read once
+    const plans = new Map<string, PlanProgress | undefined>()
+    const files = new Set(categories.flatMap(c => [...c.open, ...c.closed].flatMap(t => t.planFile ?? [])))
+    await Promise.all([...files].map(async f => void plans.set(f, await planProgressOf($, cwd, f))))
+    const attach = (t: BacklogTask): BacklogTask => {
+      const { planFile, ...rest } = t
+      const plan = planFile ? plans.get(planFile) : undefined
+      return plan ? { ...rest, plan } : rest
+    }
+    categories = categories.map(c => ({ ...c, open: c.open.map(attach), closed: c.closed.map(attach) }))
+    const next: BacklogState = { cwd, categories, ...(isMissing ? { isMissing } : {}) }
+    if (JSON.stringify(await read($, backlog)) !== JSON.stringify(next)) await update($, backlog, () => next)
+  } finally {
+    isReadingBacklog = false
+  }
+}
+
 /**
  * The link that opens a new session in a folder: the app's own `claude://code/new?folder=…`, the one its «New Claude Code
  * Session» menu entry uses. The folder goes as the session gives it (backslashes and all): the app asks whether to trust
@@ -574,35 +710,11 @@ export const register: Register = on => {
     }
 
     const els = $.ui.resolve(e)
-    const { Box, Text, Button, Select } = els
+    const { Box, Text, Button, Select, Markdown } = els
     // the terminal draws no SVG: it gets the roster in words, whatever its table says
     const Svg = e.surface !== 'terminal' && 'Svg' in els ? els.Svg : undefined
-    const o = await read($, office)
-    const m = await read($, memory)
     const v = await read($, view)
-    const now = Date.now()
-    const wait = waiting(o.rooms)
-    const active = o.rooms.filter(r => r.workers.length > 0)
-    // the projects the filter keeps; one that has gone quiet since is simply not there, and with none left all are shown
-    const chosen = active.filter(r => (v.rooms ?? []).includes(r.key))
-    const isFiltered = chosen.length > 0
-    const shown = isFiltered ? chosen : active
-    const quiet = o.rooms.length - active.length
     const theme: ThemeChoice = v.theme ?? 'galaxy'
-    const isGalaxy = theme === 'galaxy'
-    // no picture asked for: the lists stand alone
-    const isDrawn = theme !== 'none'
-    const scene = Svg && isDrawn && shown.length > 0 ? (isGalaxy ? steadyGalaxy(galaxySvg(shown, now, v.selected)) : steadyFloor(floorSvg(shown, now, v.selected))) : undefined
-    const count = (k: Worker['kind']) => shown.reduce((n, r) => n + r.workers.filter(w => w.kind === k).length, 0)
-
-    const ds = await read($, detail)
-    // the session this pane is open in: its row in the lists has a band behind it
-    const me = await ownId($)
-
-    // cells per scene px; the drawing is as wide as the pane
-    const cols = (e.props.bodyColumns ?? 76) + EXTRA_COLS
-    const slotPx = Math.round(cols * CELL_PX)
-    const ROW_PX = CELL_PX * ROW_RATIO
 
     // an icon with a tooltip: a drawing carries the <title>, a clear Button over it takes the press; no drawing (the
     // terminal): a plain glyph
@@ -621,6 +733,188 @@ export const register: Register = on => {
           {GLYPH[kind]}
         </Button>
       )
+
+    // the tabs: the picture with its lists, the tasks of the project chosen alone (when there is one), the legend that
+    // explains every state, and the settings. The bar they sit on has the colour of the theme; the terminal draws no fills,
+    // so it stays plain there
+    const tabsFor = (tab: NonNullable<View['tab']>, tasksRoom: TasksRoom | undefined) => (
+      <Box flexDirection="row" gap={1} paddingX={1} {...(e.surface === 'terminal' ? {} : { backgroundColor: barColor(theme) })}>
+        <Button key="tab-main" variant={tab === 'main' ? 'primary' : 'secondary'} onPress={() => void goTab($, 'main')}>
+          Огляд
+        </Button>
+        {tasksRoom && (
+          <Button key="tab-tasks" variant={tab === 'tasks' ? 'primary' : 'secondary'} onPress={() => void openTasks($, tasksRoom)}>
+            Задачі
+          </Button>
+        )}
+        <Button key="tab-legend" variant={tab === 'legend' ? 'primary' : 'secondary'} onPress={() => void goTab($, 'legend')}>
+          Легенда
+        </Button>
+        <Button key="tab-settings" variant={tab === 'settings' ? 'primary' : 'secondary'} onPress={() => void goTab($, 'settings')}>
+          Налаштування
+        </Button>
+      </Box>
+    )
+
+    // the tasks tab depends on the tasks and on the view alone: the office is polled all the time, and a long table drawn
+    // again at every poll is suspected of making the pane jump. The atoms the office is kept in are not read here, so a
+    // poll does not draw this tab
+    if (v.tab === 'tasks' && v.tasksRoom) {
+      const room = v.tasksRoom
+      // the tasks are read when the tab is drawn for a project, then again when older than the TTL; a timer, since a hook
+      // that draws may not write state
+      if (!isReadingBacklog && (room.cwd !== backlogCwd || t - backlogReadAt > BACKLOG_TTL_MS)) {
+        backlogCwd = room.cwd
+        backlogReadAt = t
+        $.clock.after(1, () => void loadBacklog($, room.cwd))
+      }
+      const bk = await read($, backlog)
+      const isMine = bk.cwd === room.cwd
+      const tabs = tabsFor('tasks', room)
+      const planBadge = (plan: PlanProgress | undefined, key: string) =>
+        plan && (
+          <Text key={key} color={PLAN_COLOR}>
+            {`План ${plan.done}/${plan.total}`}
+          </Text>
+        )
+      const note = v.note && <Text color="red">{v.note}</Text>
+
+      // a task opened from the table: its whole text, drawn as markdown
+      if (v.task) {
+        const task = v.task
+        return (
+          <Box flexDirection="column" gap={1}>
+            {tabs}
+            <Box flexDirection="row" gap={1}>
+              <Button key="task-back" plain onPress={() => void closeTask($)}>
+                ← До таблиці
+              </Button>
+              <Text dimColor>{`${task.category} · ${task.isOpen ? 'відкрита' : 'закрита'} · ${task.n}`}</Text>
+              {planBadge(task.plan, 'task-plan')}
+            </Box>
+            {/* the name a step larger than the text, and the text under it a row below */}
+            <Box flexDirection="column">
+              <Text size="heading" weight="bold">
+                {task.title}
+              </Text>
+              <Box marginTop={MARGIN_PER_ROW} flexDirection="column">
+                <Markdown text={bodyAfterTitle(task.body)} />
+              </Box>
+            </Box>
+            {note}
+          </Box>
+        )
+      }
+
+      const openCount = bk.categories.reduce((n, c) => n + c.open.length, 0)
+      const bodyCols = e.props.bodyColumns ?? 76
+      const taskRow = (c: BacklogCategory, task: BacklogTask, isOpenList: boolean) => {
+        const key = `task-${c.file}-${isOpenList ? 'o' : 'c'}${task.n}`
+        return (
+          <Box key={key} flexDirection="row" gap={1}>
+            <Box width={4} flexShrink={0}>
+              <Text dimColor>{String(task.n)}</Text>
+            </Box>
+            {/* a name too long for the row goes on to the next line, under itself, not off the edge: a button of the desktop
+                does not wrap its label, so the name is cut into lines by the width of the pane and each line is a button */}
+            <Box flexDirection="column" flexShrink={1}>
+              {wrapTitle(task.title, (bodyCols - ROW_FIXED_COLS - (task.plan ? BADGE_COLS : 0)) / COLS_PER_CHAR).map((line, i) => (
+                <Button key={i === 0 ? `${key}-open` : `${key}-open-${i}`} plain dimColor={!isOpenList} onPress={() => void openTask($, room.cwd, c, task, isOpenList)}>
+                  {line}
+                </Button>
+              ))}
+            </Box>
+            {task.plan && (
+              <Box flexShrink={0}>{planBadge(task.plan, `${key}-plan`)}</Box>
+            )}
+          </Box>
+        )
+      }
+      return (
+        <Box flexDirection="column" gap={1}>
+          {tabs}
+          <Box flexDirection="row" gap={1}>
+            {/* a plain text button, not the drawn icon: the app makes a drawing anew at every redraw, and while it is being
+                made the rows above the window change height, the window is moved by it, the move is taken for the
+                person's scroll and draws the pane again: the window ran down to the bottom on its own */}
+            <Button key="rules-toggle" plain onPress={() => void toggleRules($)}>
+              ⓘ
+            </Button>
+            <Text dimColor>{isMine && !bk.isMissing ? `${room.name} · відкритих задач: ${openCount}` : room.name}</Text>
+          </Box>
+          {v.isRulesOpen && (
+            <Box flexDirection="column" borderStyle="round" paddingX={1}>
+              <Text bold>Як організувати задачі (для агента)</Text>
+              {BACKLOG_RULES.map(r => (
+                <Text key={r}>{`• ${r}`}</Text>
+              ))}
+            </Box>
+          )}
+          {!isMine ? (
+            <Text dimColor>Читаю задачі…</Text>
+          ) : bk.isMissing ? (
+            <Text dimColor>{`У проєкті немає теки ${TASKS_DIR} з файлами task_<категорія>.md. Натисни «i», щоб побачити, як вести задачі.`}</Text>
+          ) : bk.categories.length === 0 ? (
+            <Text dimColor>{`У теці ${TASKS_DIR} немає жодної задачі. Натисни «i», щоб побачити, як їх записувати.`}</Text>
+          ) : (
+            <Box flexDirection="column" gap={1}>
+              <Box flexDirection="row" gap={1}>
+                <Box width={4}>
+                  <Text bold dimColor>№</Text>
+                </Box>
+                <Text bold dimColor>Назва</Text>
+              </Box>
+              {bk.categories.map(c => {
+                const isClosedOpen = (v.closedOpen ?? []).includes(c.file)
+                return (
+                  <Box key={`cat-${c.file}`} flexDirection="column">
+                    {/* the name of a group in the theme's accent, so that it stands out among the tasks */}
+                    <Text bold color="claude">{`${c.title} · ${c.open.length}`}</Text>
+                    {c.open.length === 0 && <Text dimColor>Немає відкритих.</Text>}
+                    {c.open.map(task => taskRow(c, task, true))}
+                    {c.closed.length > 0 && (
+                      <Button key={`closed-${c.file}`} plain dimColor onPress={() => void toggleClosed($, c.file)}>
+                        {`${isClosedOpen ? '▾' : '▸'} Закриті · ${c.closed.length}`}
+                      </Button>
+                    )}
+                    {isClosedOpen && c.closed.map(task => taskRow(c, task, false))}
+                  </Box>
+                )
+              })}
+            </Box>
+          )}
+          {note}
+        </Box>
+      )
+    }
+
+    const o = await read($, office)
+    const m = await read($, memory)
+    const now = Date.now()
+    const wait = waiting(o.rooms)
+    const active = o.rooms.filter(r => r.workers.length > 0)
+    // the projects the filter keeps; one that has gone quiet since is simply not there, and with none left all are shown
+    const chosen = active.filter(r => (v.rooms ?? []).includes(r.key))
+    const isFiltered = chosen.length > 0
+    const shown = isFiltered ? chosen : active
+    // the tasks are those of one project that is chosen alone, in the folder its sessions give
+    const taskRoom = chosen.length === 1 && chosen[0]!.type === 'project' && chosen[0]!.cwd ? chosen[0] : undefined
+    const quiet = o.rooms.length - active.length
+    const isGalaxy = theme === 'galaxy'
+    // no picture asked for: the lists stand alone
+    const isDrawn = theme !== 'none'
+    const scene = Svg && isDrawn && shown.length > 0 ? (isGalaxy ? steadyGalaxy(galaxySvg(shown, now, v.selected)) : steadyFloor(floorSvg(shown, now, v.selected))) : undefined
+    const count = (k: Worker['kind']) => shown.reduce((n, r) => n + r.workers.filter(w => w.kind === k).length, 0)
+
+    const ds = await read($, detail)
+    // the session this pane is open in: its row in the lists has a band behind it
+    const me = await ownId($)
+
+    // cells per scene px; the drawing is as wide as the pane
+    const cols = (e.props.bodyColumns ?? 76) + EXTRA_COLS
+    const slotPx = Math.round(cols * CELL_PX)
+    const ROW_PX = CELL_PX * ROW_RATIO
+
     const openIcon = (w: Worker) =>
       e.surface !== 'mobile' && iconButton(`go-${w.id}`, 'open', 'Перейти в чат', () => void openChat($, w.link))
     const seenIcon = (w: Worker) =>
@@ -843,22 +1137,9 @@ export const register: Register = on => {
       )
     }
 
-    // the tabs: the picture with its lists, the legend that explains every state, and the settings
+    // the tasks tab has its own pass above; here a view left on it with no project falls back to the first tab
     const tab = v.tab === 'legend' || v.tab === 'settings' ? v.tab : 'main'
-    // the bar they sit on has the colour of the theme; the terminal draws no fills, so it stays plain there
-    const tabs = (
-      <Box flexDirection="row" gap={1} paddingX={1} {...(e.surface === 'terminal' ? {} : { backgroundColor: barColor(theme) })}>
-        <Button key="tab-main" variant={tab === 'main' ? 'primary' : 'secondary'} onPress={() => void goTab($, 'main')}>
-          Огляд
-        </Button>
-        <Button key="tab-legend" variant={tab === 'legend' ? 'primary' : 'secondary'} onPress={() => void goTab($, 'legend')}>
-          Легенда
-        </Button>
-        <Button key="tab-settings" variant={tab === 'settings' ? 'primary' : 'secondary'} onPress={() => void goTab($, 'settings')}>
-          Налаштування
-        </Button>
-      </Box>
-    )
+    const tabs = tabsFor(tab, taskRoom && taskRoom.cwd ? { key: taskRoom.key, name: taskRoom.name, cwd: taskRoom.cwd } : undefined)
 
     if (tab === 'settings') {
       return (

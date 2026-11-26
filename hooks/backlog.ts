@@ -1,0 +1,171 @@
+import type { BacklogCategory, BacklogTask, PlanProgress } from '../types'
+
+/**
+ * The backlog of a project: its tasks live in `agents/tasks/task_<category>.md`, one file per category, each task a
+ * top-level checkbox line (`- [ ]` open, `- [x]` closed). The pane only reads them; it never writes a task.
+ */
+
+/** Where in a project's folder the task files are. */
+export const TASKS_DIR = 'agents/tasks'
+
+/** A task file's name: `task_` and the category. A name that does not look so is not read (README.md, notes, anything else). */
+export const isTaskFile = (name: string): boolean => /^task_[A-Za-z0-9_-]+\.md$/.test(name)
+
+/** A title is cut to this many characters: a longer one is a paragraph, not a name. The pane wraps what is left. */
+const TITLE_MAX = 200
+
+const MARK = /^- \[( |x|X)\]\s*(.*)$/
+
+/** The first letter capital, the rest as written. */
+const capital = (s: string) => (s === '' ? s : s[0]!.toUpperCase() + s.slice(1))
+
+/**
+ * A name cut into lines of at most `width` characters, at spaces; a word longer than a line is cut where the line ends. A
+ * button of the desktop does not wrap its label, so a long name is laid out in lines of the pane's own, each a button.
+ */
+export function wrapTitle(title: string, width: number): string[] {
+  const max = Math.max(8, Math.floor(width))
+  const lines: string[] = []
+  let line = ''
+  for (let word of title.split(' ').filter(w => w !== '')) {
+    while (word.length > max) {
+      if (line !== '') {
+        lines.push(line)
+        line = ''
+      }
+      lines.push(word.slice(0, max))
+      word = word.slice(max)
+    }
+    if (line === '') line = word
+    else if (line.length + 1 + word.length <= max) line += ` ${word}`
+    else {
+      lines.push(line)
+      line = word
+    }
+  }
+  if (line !== '') lines.push(line)
+  return lines.length > 0 ? lines : [title]
+}
+
+/** The few character references markdown files write (`&lt;` for «<»), as the characters they stand for. */
+const plainEntities = (s: string) =>
+  s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+
+/**
+ * The name of a task: its bold lead (`**Name.**`), else the first sentence, cut at TITLE_MAX. A trailing full stop goes; a name is
+ * plain text, so the backticks of code go and `&lt;` is «<».
+ */
+export function taskTitle(text: string): string {
+  const bold = /^\*\*(.+?)\*\*/.exec(text)
+  const raw = bold ? bold[1]! : (/^(.+?[.!?])(\s|$)/.exec(text)?.[1] ?? text)
+  const clean = plainEntities(raw.replace(/`/g, '')).replace(/\s+/g, ' ').trim().replace(/\.$/, '')
+  return clean.length > TITLE_MAX ? `${clean.slice(0, TITLE_MAX - 1).trimEnd()}…` : clean
+}
+
+/**
+ * The task's own plan: an `agents/architecture/…-plan.md` that the text names with the word «План» itself («План —
+ * `…`», «**План:** `…`»). A plan named in passing («зроблено (план `…`)», «рішення плану `…`») is another work's, often
+ * done long ago, and would show a finished count on a task that is not begun. Nothing outside that folder, no `..`.
+ */
+export function planPathOf(body: string): string | undefined {
+  const path = /(?<!\p{L})План\**\s*[:—–-]?\s*\**\s*`?(agents\/architecture\/[A-Za-z0-9_./-]+?-plan\.md)/u.exec(body)?.[1]
+  return path && !path.includes('..') ? path : undefined
+}
+
+type Scanned = { isOpen: boolean; title: string; body: string }
+
+/**
+ * The tasks of a file in order, each with its whole text: the line itself and the indented lines under it (sub-points, a
+ * second paragraph), taken back to the left edge. The heading of the file comes along.
+ */
+function scan(text: string): { heading: string; tasks: Scanned[] } {
+  const lines = text.split(/\r?\n/)
+  const tasks: Scanned[] = []
+  let heading = ''
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i]!
+    if (heading === '' && line.startsWith('# ')) heading = line.slice(2).trim()
+    const m = MARK.exec(line)
+    if (!m) continue
+    const title = taskTitle(m[2]!.trim())
+    if (title === '') continue
+    const own = [m[2]!.trim()]
+    // what belongs to the task: lines indented under it, and the empty ones between them
+    let j = i + 1
+    while (j < lines.length && (/^\s+\S/.test(lines[j]!) || lines[j]!.trim() === '')) {
+      own.push(lines[j]!.replace(/^ {1,2}/, '').replace(/\s+$/, ''))
+      j++
+    }
+    tasks.push({ isOpen: m[1] === ' ', title, body: own.join('\n').trim() })
+  }
+  return { heading, tasks }
+}
+
+/**
+ * One category file as the pane shows it. Only top-level checkbox lines are tasks: an indented one is a part of the task
+ * above it, not a task of its own. The category is named by the file's heading («Задачі: тема»), else by its file name.
+ * A file with no task at all gives nothing, so an empty category is not drawn. A task that names a plan carries its path
+ * (`planFile`), for the reader to turn into how far the plan has got.
+ */
+export function parseBacklog(fileName: string, text: string): BacklogCategory | undefined {
+  const { heading, tasks } = scan(text)
+  if (tasks.length === 0) return undefined
+  const open: BacklogTask[] = []
+  const closed: BacklogTask[] = []
+  for (const t of tasks) {
+    const list = t.isOpen ? open : closed
+    const planFile = planPathOf(t.body)
+    list.push({ n: list.length + 1, title: t.title, ...(planFile ? { planFile } : {}) })
+  }
+  const named = heading.replace(/^Задачі:\s*/i, '').trim()
+  const fallback = fileName.replace(/^task_/, '').replace(/\.md$/, '').replace(/[_-]+/g, ' ')
+  return { file: fileName, title: capital(named !== '' ? named : fallback), open, closed }
+}
+
+/** One task of a file as markdown, by its place in the open or the closed list; none when the file no longer has it. */
+export function taskBody(text: string, isOpen: boolean, n: number): { title: string; body: string } | undefined {
+  const t = scan(text).tasks.filter(x => x.isOpen === isOpen)[n - 1]
+  return t ? { title: t.title, body: t.body } : undefined
+}
+
+/**
+ * A task's text without its bold name: what goes under the name when the name is drawn as a heading of its own. A text
+ * that has no bold name to take off is given whole, so nothing of it is lost.
+ */
+export function bodyAfterTitle(body: string): string {
+  const m = /^\*\*.+?\*\*\s*/.exec(body)
+  return m ? body.slice(m[0].length) : body
+}
+
+// the code of a stage, as the plans write it: a few letters, a dot and a number («ВТ.3»)
+const CODE = '[A-Za-zА-Яа-яІіЇїЄєҐґ]{1,6}\\.\\d+'
+
+/**
+ * How far a plan has got: the stages it lists (`### КОД.N — …`) and how many are done. The plan's own line «Далі: КОД.N»
+ * names the stage that is next, so the ones before it are done; «Далі: — план завершено» says all are. A plan without that
+ * line, or without stage headings, or whose next stage is not among them, says nothing — the count is not guessed.
+ */
+export function stageProgress(text: string): PlanProgress | undefined {
+  const lines = text.split(/\r?\n/)
+  const heading = new RegExp(`^###\\s+(${CODE})\\s+[—–-]`)
+  const codes = lines.flatMap(l => heading.exec(l)?.[1] ?? [])
+  const rest = lines.find(l => l.startsWith('Далі:'))?.slice(5).trim()
+  if (rest === undefined || codes.length === 0) return undefined
+  if (/^[—–-]?\s*план завершено/i.test(rest) || /^плану більше немає/i.test(rest)) return { done: codes.length, total: codes.length }
+  const next = new RegExp(`^(${CODE})`).exec(rest)?.[1]
+  const at = next === undefined ? -1 : codes.indexOf(next)
+  return at < 0 ? undefined : { done: at, total: codes.length }
+}
+
+/** What «i» says: how the tasks must be kept, so that an agent writes them where and as the pane reads them. */
+export const BACKLOG_RULES: string[] = [
+  'Задачі проєкту лежать у agents/tasks/task_<категорія>.md: один файл на категорію. Панель їх лише читає.',
+  'Перший рядок файлу — «# Задачі: <тема>». Далі два розділи: «## Відкриті» (лише - [ ]) і «## Закриті» (лише - [x]). Порожній розділ — «Немає.»',
+  'Задача — рядок верхнього рівня: «- [ ] **Назва.** Де: … Що: … Як: …». Назва — жирним на початку, її й показує таблиця. Клік по назві відкриває весь текст задачі як markdown.',
+  'Де — екран, панель, кнопка чи тип, щоб знайти це без пошуку в коді. Що — суть і навіщо. Як — що змінити і де межа.',
+  'Не вистачає «як» — це ідея, а не задача: їй місце в agents/ideas/, не в беклозі.',
+  'Закриття: у тій самій зміні поставити [x] і перенести пункт у «Закриті», не видаляти.',
+  'Задача з підпунктами (відступ, - [ ]) лишається відкритою, доки виконано кожен підпункт; тоді закривається вся. Підпункти окремими задачами не рахуються.',
+  'Одна задача — в одному файлі. Інші файли лише посилаються на неї одним реченням, без прапорця.',
+  'Детальний план — окремо (agents/architecture/…-plan.md), у задачі лише пункт і посилання. Свій план задачі називай словом «План» з великої літери: «План — `agents/architecture/…-plan.md`». Згадка чужого плану з малої («зроблено (план `…`)») своєю не вважається. Таблиця показує «План n/m», коли в плані є етапи «### КОД.N — …» і рядок «Далі: КОД.N» (або «Далі: — план завершено»).',
+]
