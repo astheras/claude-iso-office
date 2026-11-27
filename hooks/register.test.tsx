@@ -1368,3 +1368,70 @@ test('a row of a task or a plan is aligned to its top, so that the number, «cop
   expect(plans.every((b: any) => b.props.alignItems === 'flex-start')).toBe(true)
   await ui.unmount()
 })
+
+// the link a «Запитати про стан плану» opened, and the message it carries
+const askedLinks = () => runs.filter(c => c[0] === 'cmd' && c.some(a => a.startsWith('claude://code/new'))).map(c => String(c.at(-1)))
+const askedPrompt = (link: string) => decodeURIComponent(link.slice(link.indexOf('^&q=') + 4))
+
+test('over a plan opened is «Запитати про стан плану»: a new session in the project, asked about the plan and its tasks', async ($, on) => {
+  const ui = await withTasks($, on)
+  planFiles = PLAN_FILES
+  await ui.press({ key: 'tab-plans' })
+  await pause(300)
+  // not in the list: only over the plan itself
+  expect(await ui.find({ type: 'Button', key: 'plan-ask' })).toBeUndefined()
+  await ui.press({ key: 'plan-ui-demo-plan.md-open' })
+  expect(await ui.find({ type: 'Button', key: 'plan-ask', text: /^Запитати про стан плану$/ })).toBeDefined()
+
+  runs.length = 0
+  await ui.press({ key: 'plan-ask' })
+  await pause(200)
+  const links = askedLinks()
+  expect(links).toHaveLength(1)
+  // the folder and the message ride in the app's link; its «&» goes to cmd as «^&», and nothing else in it means anything to the shell
+  expect(links[0]!.startsWith('claude://code/new?folder=D%3A%5Cwork%5Cmy%20project^&q=')).toBe(true)
+  expect(/^[A-Za-z0-9._~%:/?=^&-]+$/.test(links[0]!)).toBe(true)
+  const prompt = askedPrompt(links[0]!)
+  expect(prompt.startsWith('Проаналізуй поточний стан плану і його актуальність.')).toBe(true)
+  expect(prompt).toContain('План: Демо\nФайл: D:\\work\\my project\\agents\\architecture\\ui\\demo-plan.md')
+  // the task that names the plan, read from the tasks though the tasks tab was never opened; the one naming another plan is not there
+  expect(prompt).toContain('Задача: Перша задача\nФайл задач: D:\\work\\my project\\agents\\tasks\\task_band.md (відкрита, №1)')
+  expect(prompt).not.toContain('Друга задача')
+  expect(await ui.find({ type: 'Text', text: /^Не вдалося/ })).toBeUndefined()
+  await ui.unmount()
+})
+
+test('a task that names a plan has «Запитати про стан плану» too, with the plan\'s own name; a task with no plan has none', async ($, on) => {
+  const ui = await withTasks($, on)
+  await ui.press({ key: 'tab-tasks' })
+  await pause(300)
+  await ui.press({ key: 'task-task_ui.md-o1-open' })
+  expect(await ui.find({ type: 'Button', key: 'task-plan-ask' })).toBeUndefined()
+  await ui.press({ key: 'task-back' })
+  await ui.press({ key: 'task-task_band.md-o1-open' })
+  runs.length = 0
+  await ui.press({ key: 'task-plan-ask' })
+  await pause(200)
+  const prompt = askedPrompt(askedLinks()[0]!)
+  expect(prompt).toContain('План: Демо\n')
+  expect(prompt).toContain('Задача: Перша задача')
+  await ui.unmount()
+})
+
+test('a plan whose name holds what means something to cmd still opens one link of plain characters', async ($, on) => {
+  const ui = await withTasks($, on)
+  planFiles = { 'agents/architecture/ui/odd-plan.md': '# План: a & calc "x" | y %PATH% ^z\n\nтекст\n' }
+  await ui.press({ key: 'tab-plans' })
+  await pause(300)
+  await ui.press({ key: 'plan-ui-odd-plan.md-open' })
+  runs.length = 0
+  await ui.press({ key: 'plan-ask' })
+  await pause(200)
+  const links = askedLinks()
+  expect(links).toHaveLength(1)
+  // the one «&» left bare is the one cmd is told to pass on, «^&»; the rest of the name is %XX
+  expect(links[0]!.split('&')).toHaveLength(2)
+  expect(/^claude:\/\/code\/new\?folder=[A-Za-z0-9._~%-]+\^&q=[A-Za-z0-9._~%-]+$/.test(links[0]!)).toBe(true)
+  expect(askedPrompt(links[0]!)).toContain('План: A & calc "x" | y %PATH% ^z')
+  await ui.unmount()
+})

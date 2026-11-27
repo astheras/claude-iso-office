@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { BACKLOG_RULES, bodyAfterTitle, isPlanFile, isPlanFolder, isTaskFile, parseBacklog, planCopyText, planInfo, planPathOf, stageProgress, taskBody, taskCopyText, taskTitle, wrapTitle } from './backlog'
+import { BACKLOG_RULES, bodyAfterTitle, isPlanFile, isPlanFolder, isTaskFile, parseBacklog, planCopyText, planInfo, planPathOf, PLAN_STATE_ASK, planStatePrompt, stageProgress, taskBody, taskCopyText, taskTitle, wrapTitle } from './backlog'
 
 const FILE = [
   '# Задачі: банди й бандити',
@@ -209,4 +209,15 @@ test('what is copied for a task is its name, its file with the number, and its p
   )
   expect(taskCopyText('Назва', '/p/agents/tasks/task_a.md', 1, false)).toBe('Задача: Назва\nФайл задач: /p/agents/tasks/task_a.md (закрита, №1)')
   expect(planCopyText('Втома', '/p/agents/architecture/character/fatigue-plan.md')).toBe('План: Втома\nФайл: /p/agents/architecture/character/fatigue-plan.md')
+})
+
+test('a session asked about a plan gets the ask, the plan as «copy» gives it, and each task that names the plan', () => {
+  const task = taskCopyText('Назва', '/p/agents/tasks/task_a.md', 3, true)
+  expect(planStatePrompt('Втома', '/p/agents/architecture/x/y-plan.md', [task], '/p/agents/tasks')).toBe(
+    `${PLAN_STATE_ASK}\n\nПлан: Втома\nФайл: /p/agents/architecture/x/y-plan.md\n\nЗадача: Назва\nФайл задач: /p/agents/tasks/task_a.md (відкрита, №3)`,
+  )
+  expect(PLAN_STATE_ASK).toMatch(/^Проаналізуй поточний стан плану і його актуальність\./)
+  expect(PLAN_STATE_ASK).toContain('Opus')
+  // with no task known, it is told where the tasks are
+  expect(planStatePrompt('Втома', '/p/y-plan.md', [], '/p/agents/tasks')).toMatch(/\n\nЗадачі, що посилаються на план, — у \/p\/agents\/tasks$/)
 })

@@ -22,7 +22,7 @@ await $.process.run(['cmd', '/c', 'start', '', link])
 | id сесії | `/^[A-Za-z0-9_-]+$/` |
 | офсет | `Number.isInteger(x) && x >= 0` |
 | посилання на чат | `/^claude:\/\/[A-Za-z0-9._\/-]+$/` |
-| нова сесія | `/^claude:\/\/code\/new(\?folder=[A-Za-z0-9._~%-]+)?$/` |
+| нова сесія (з першим повідомленням `q`) | `NEW_SESSION_LINK`: `/^claude:\/\/code\/new(\?folder=[A-Za-z0-9._~%-]+(&q=[A-Za-z0-9._~%-]+)?)?$/`; `&` іде в `cmd` як `^&` (`startLink`), довжина — до `MAX_LINK_CHARS` |
 
 ```ts
 // ✅

@@ -42,6 +42,20 @@ export function taskCopyText(title: string, taskPath: string, n: number, isOpen:
 /** What the copy button puts on the clipboard for a plan: its name and its file, with the full path. */
 export const planCopyText = (title: string, planPath: string): string => `План: ${title}\nФайл: ${planPath}`
 
+/** What a new session is asked about a plan before its name and file: whether the plan still holds, and what to do if not. */
+export const PLAN_STATE_ASK =
+  'Проаналізуй поточний стан плану і його актуальність. Якщо план не актуальний, залежно від обставин запропонуй актуалізувати його (і підвищити модель до Opus — перемкнути її у виборі моделі) або закрити задачу як не актуальну. Якщо під час актуалізації є що узгодити, запропонуй варіанти у вигляді інтерактиву (питання з варіантами відповіді) зі своїми рекомендаціями. План і задачі змінюй лише після мого підтвердження.'
+
+/**
+ * The first message of a session started to ask about a plan: the ask, then the plan as its copy button gives it, then each
+ * task that names the plan as its own copy button gives it (`taskCopyText`, without the plan again). With no task known, the
+ * session is told where the tasks are, so that it can find the one to close.
+ */
+export function planStatePrompt(title: string, planPath: string, tasks: readonly string[], tasksDir: string): string {
+  const named = tasks.length > 0 ? tasks : [`Задачі, що посилаються на план, — у ${tasksDir}`]
+  return [PLAN_STATE_ASK, planCopyText(title, planPath), ...named].join('\n\n')
+}
+
 /**
  * A name cut into lines of at most `width` characters, at spaces; a word longer than a line is cut where the line ends. A
  * button of the desktop does not wrap its label, so a long name is laid out in lines of the pane's own, each a button.

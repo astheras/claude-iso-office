@@ -3,7 +3,7 @@ import type { EngineInterface, Register, RenderSurface, Timer } from 'claude-cod
 
 import type { BacklogCategory, BacklogState, BacklogTask, Detail, DetailState, ErrorCache, Memory, Office, PlanEntry, PlanGroup, PlanProgress, PlansState, RawSession, Room, SketchCache, TasksRoom, ThemeChoice, View, Worker } from '../types'
 import { hasLiveAgent } from './agents'
-import { BACKLOG_RULES, bodyAfterTitle, isPlanFile, isPlanFolder, isTaskFile, parseBacklog, planCopyText, planInfo, PLANS_DIR, TASKS_DIR, taskBody, taskCopyText, wrapTitle } from './backlog'
+import { BACKLOG_RULES, bodyAfterTitle, isPlanFile, isPlanFolder, isTaskFile, parseBacklog, planCopyText, planInfo, PLANS_DIR, planStatePrompt, TASKS_DIR, taskBody, taskCopyText, wrapTitle } from './backlog'
 import { ack, ago, agoText, byProject, classify, emptyMemory, GROUP_COLOR, GROUP_MARK, groupSessions, parseSessions, RED, summary, WORD } from './data'
 import type { Group } from './data'
 import { askText, decisionText, detailRows, detailScript, mcpName, parseDetail, tasksText, waitsText } from './detail'
@@ -651,8 +651,24 @@ async function loadBacklog($: EngineInterface, cwd: string) {
  * Session» menu entry uses. The folder goes as the session gives it (backslashes and all): the app asks whether to trust
  * a folder it does not know by that very spelling. Nothing but unreserved characters and %XX reaches the shell.
  */
-const newSessionLink = (folder: string): string =>
-  `claude://code/new?folder=${encodeURIComponent(folder).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)}`
+const newSessionLink = (folder: string, prompt?: string): string =>
+  `claude://code/new?folder=${linkPart(folder)}${prompt ? `&q=${linkPart(prompt)}` : ''}`
+
+/** A value as a link's query takes it, with nothing but unreserved characters and %XX left. */
+const linkPart = (s: string) => encodeURIComponent(s).replace(/[!'()*]/g, c => `%${c.charCodeAt(0).toString(16).toUpperCase()}`)
+
+// the only links a new session is opened by: the app's own, with a folder and, for a question about a plan, its first
+// message (`q`, which the app puts in the new session)
+const NEW_SESSION_LINK = /^claude:\/\/code\/new(\?folder=[A-Za-z0-9._~%-]+(&q=[A-Za-z0-9._~%-]+)?)?$/
+
+// a command line of cmd takes 8191 characters: a longer link would be cut, and the session opened without its message
+const MAX_LINK_CHARS = 8000
+
+/**
+ * Opens a link of a new session through cmd. The `&` between the folder and the message would end cmd's command there, so
+ * it goes as `^&`: cmd takes it for a plain `&` and gives the whole link to the app.
+ */
+const startLink = ($: EngineInterface, link: string) => $.process.run(['cmd', '/c', 'start', '', link.replace(/&/g, '^&')], { timeoutMs: 10000 })
 
 /** Where a «+» can start a session: a project with a folder, and the coworking room. */
 const canStartIn = (room: Room | undefined): room is Room => !!room && ((room.type === 'project' && !!room.cwd) || room.type === 'cowork')
@@ -663,15 +679,48 @@ async function newSession($: EngineInterface, room: Room) {
   // it is not told (the link without a folder); a remote office has a folder on another machine: not from here
   if (!canStartIn(room)) return
   const link = room.type === 'project' ? newSessionLink(room.cwd!) : 'claude://code/new'
-  if (!/^claude:\/\/code\/new(\?folder=[A-Za-z0-9._~%-]+)?$/.test(link)) {
+  if (!NEW_SESSION_LINK.test(link)) {
     await update($, view, v => ({ ...v, note: 'Не вдалося відкрити нову сесію: тека не розпізнана.' }))
     return
   }
   try {
-    const r = await $.process.run(['cmd', '/c', 'start', '', link])
+    const r = await startLink($, link)
     await update($, view, v => ({ ...v, note: r.exitCode === 0 ? '' : `Не вдалося відкрити нову сесію (код ${r.exitCode}).` }))
   } catch (err) {
     await update($, view, v => ({ ...v, note: `Не вдалося відкрити нову сесію: ${String(err).slice(0, 100)}` }))
+  }
+}
+
+/**
+ * «Запитати про стан плану»: a new session in the project's folder, its first message asking whether the plan still holds,
+ * with the plan's name and file and the tasks that name it. The tasks are read first when the pane holds another project's.
+ * The model is not something the app's link can say: the person picks it in the new session before sending.
+ */
+async function askPlanState($: EngineInterface, room: TasksRoom, planFile: string, title?: string) {
+  try {
+    // a task names its plan by the file alone: the plan's own name is read from it, else the file's name stands
+    const name = title ?? (await planEntryOf($, `${folderOf(room.cwd)}/${planFile}`, planFile.slice(planFile.lastIndexOf('/') + 1)))?.title ?? planFile
+    if ((await read($, backlog)).cwd !== room.cwd && !isReadingBacklog) await loadBacklog($, room.cwd)
+    const bk = await read($, backlog)
+    // a task may write the plan's path with either slash
+    const same = (a: string) => a.replace(/\\/g, '/') === planFile.replace(/\\/g, '/')
+    const tasks =
+      bk.cwd !== room.cwd
+        ? []
+        : bk.categories.flatMap(c =>
+            [...c.open.map(t => ({ t, isOpen: true })), ...c.closed.map(t => ({ t, isOpen: false }))]
+              .filter(x => x.t.planFile !== undefined && same(x.t.planFile))
+              .map(x => taskCopyText(x.t.title, fullPath(room.cwd, `${TASKS_DIR}/${c.file}`), x.t.n, x.isOpen)),
+          )
+    const link = newSessionLink(room.cwd, planStatePrompt(name, fullPath(room.cwd, planFile), tasks, fullPath(room.cwd, TASKS_DIR)))
+    if (!NEW_SESSION_LINK.test(link)) throw new Error('тека не розпізнана')
+    if (link.length > MAX_LINK_CHARS) throw new Error('промпт задовгий для посилання')
+    const r = await startLink($, link)
+    if (r.exitCode !== 0) throw new Error(`код ${r.exitCode}`)
+    await update($, view, v => ({ ...v, note: '' }))
+    void $.ui.toast('Нова сесія з питанням про план: оберіть модель Sonnet · High перед відправкою')
+  } catch (err) {
+    await update($, view, v => ({ ...v, note: `Не вдалося відкрити сесію про план: ${String(err instanceof Error ? err.message : err).slice(0, 100)}` }))
   }
 }
 
@@ -869,6 +918,19 @@ export const register: Register = on => {
       </Button>
     )
 
+    // «Запитати про стан плану», over a plan opened and over a task that names one: a new session asked whether the plan
+    // still holds. A button of text, no drawing (a drawing made anew at each redraw moves the window). Not on the phone: the
+    // session would open on the computer, not there
+    const askPlanButton = (key: string, planFile: string, title?: string) =>
+      e.surface !== 'mobile' &&
+      v.tasksRoom && (
+        <Box flexDirection="row">
+          <Button key={key} variant="secondary" onPress={() => void askPlanState($, v.tasksRoom!, planFile, title)}>
+            Запитати про стан плану
+          </Button>
+        </Box>
+      )
+
     // the plans tab is drawn from the plans and the view alone, like the tasks tab below it
     if (v.tab === 'plans' && v.tasksRoom) {
       const room = v.tasksRoom
@@ -896,6 +958,7 @@ export const register: Register = on => {
               <Text dimColor>{plan.folder}</Text>
               {planBadge(plan.progress, 'plan-progress')}
             </Box>
+            {askPlanButton('plan-ask', `${PLANS_DIR}/${plan.folder}/${plan.file}`, plan.title)}
             <Box flexDirection="column">
               <Text size="heading" weight="bold">
                 {plan.title}
@@ -994,6 +1057,7 @@ export const register: Register = on => {
               <Text dimColor>{`${task.category} · ${task.isOpen ? 'відкрита' : 'закрита'} · ${task.n}`}</Text>
               {planBadge(task.plan, 'task-plan')}
             </Box>
+            {task.planFile && askPlanButton('task-plan-ask', task.planFile)}
             {/* the name a step larger than the text, and the text under it a row below */}
             <Box flexDirection="column">
               <Text size="heading" weight="bold">
