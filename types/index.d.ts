@@ -329,6 +329,8 @@ export type View = {
   plan?: OpenPlan
   /** the tasks tab: the rules of keeping tasks («i») are open */
   isRulesOpen?: boolean
+  /** the plans tab: the rules of keeping plans («i») are open */
+  isPlanRulesOpen?: boolean
   /** the tasks tab: the categories whose closed tasks are open (file names) */
   closedOpen?: string[]
 }

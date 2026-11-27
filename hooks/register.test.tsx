@@ -1257,6 +1257,25 @@ test('pressing a plan opens it as markdown in place of the list, and «← До 
   await ui.unmount()
 })
 
+test('«i» on the plans tab opens the rules of keeping plans and the terms of their finish, and closes them; the tasks rules stay shut', async ($, on) => {
+  const ui = await withTasks($, on)
+  planFiles = PLAN_FILES
+  await ui.press({ key: 'tab-plans' })
+  await pause(300)
+  expect(await ui.find({ type: 'Button', key: 'plan-rules-toggle', text: /^ⓘ$/ })).toBeDefined()
+  expect(await ui.findAll({ type: 'Svg' })).toHaveLength(0)
+  expect(await ui.find({ type: 'Text', text: /ВИМОГИ ЗАВЕРШЕННЯ/ })).toBeUndefined()
+
+  await ui.press({ key: 'plan-rules-toggle' })
+  expect(await ui.find({ type: 'Text', text: /^Як вести плани і коли план завершений \(для агента\)$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /ВИМОГИ ЗАВЕРШЕННЯ/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /## КОД\.N/ })).toBeDefined()
+  expect(await ui.find({ type: 'Text', text: /^Як організувати задачі/ })).toBeUndefined()
+  await ui.press({ key: 'plan-rules-toggle' })
+  expect(await ui.find({ type: 'Text', text: /ВИМОГИ ЗАВЕРШЕННЯ/ })).toBeUndefined()
+  await ui.unmount()
+})
+
 test('a project with no architecture folder says so; the tabs go from one to the other and keep what each had open', async ($, on) => {
   const ui = await withTasks($, on)
   planFiles = {}

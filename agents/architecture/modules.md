@@ -16,7 +16,7 @@
 | `hooks/settings.ts` | `iso-office.json`: теми (`THEMES`), фільтр проєктів (`rooms`), розбір і запис |
 | `hooks/floor.ts`, `hooks/figures.ts`, `hooks/iso.ts` | тема «Офіс»: сцена, фігурки, ізометрія; спільні SVG-хелпери (`esc`, `hash`, `n1`) |
 | `hooks/galaxy.ts` | тема «Галактика»; `steady()` проти перемальовування без змін |
-| `hooks/backlog.ts` | вкладка «Задачі»: розбір файлу категорії (`parseBacklog`, `taskTitle`, `isTaskFile`), тіло задачі (`taskBody`), прогрес плану (`stageProgress`, `planPathOf`), вкладка «Плани» (`planInfo`, `isPlanFile`, `isPlanFolder`, `PLANS_DIR`), правила ведення задач для агента під «i» (`BACKLOG_RULES`) |
+| `hooks/backlog.ts` | вкладка «Задачі»: розбір файлу категорії (`parseBacklog`, `taskTitle`, `isTaskFile`), тіло задачі (`taskBody`), прогрес плану (`stageProgress`, `planPathOf`), вкладка «Плани» (`planInfo`, `isPlanFile`, `isPlanFolder`, `PLANS_DIR`), правила ведення задач для агента під «i» (`BACKLOG_RULES`), правила планів і вимоги їх завершення під «i» на «Плани» (`PLAN_RULES`) |
 | `hooks/legend.ts` | вкладка «Легенда» |
 | `hooks/current.ts` | смуга поточної сесії в списку |
 | `hooks/tip.ts`, `hooks/icons.ts` | підказка-картка над зорею; іконки списку з `<title>` |

@@ -210,8 +210,7 @@ function isPlanDone(status: string | undefined, progress: PlanProgress | undefin
   if (!status) return false
   if (/^(зроблено|виконано|реалізовано|закрито)(?![\p{L}])/iu.test(status) || /план (виконано|закрито|завершено)(?![\p{L}])/iu.test(status)) return true
   // the last stage the plan lists, as «ЕЦ» and 11: a code is letters only, so it needs no escaping in a pattern
-  const heading = new RegExp(`^###\\s+(${CODE})\\s+[—–-]`)
-  const last = lines.flatMap(l => heading.exec(l)?.[1] ?? []).at(-1)
+  const last = stageCodes(lines).at(-1)
   const parts = last === undefined ? null : /^(\p{L}+)\.(\d+)$/u.exec(last)
   return parts !== null && new RegExp(`${parts[1]}\\.\\d+–${parts[1]}\\.${parts[2]}\\s+зроблено(?![\\p{L}])`, 'u').test(status)
 }
@@ -219,15 +218,23 @@ function isPlanDone(status: string | undefined, progress: PlanProgress | undefin
 // the code of a stage, as the plans write it: a few letters, a dot and a number («ВТ.3»)
 const CODE = '[A-Za-zА-Яа-яІіЇїЄєҐґ]{1,6}\\.\\d+'
 
+// a stage heading: «## КОД.N …» or «### КОД.N — …». The code is followed by a space, a dash or a colon, or ends the line, so a
+// longer code («СС.У.1», «СС.12») and a number («### 1. Формула») are not taken for a stage
+const STAGE_HEADING = new RegExp(`^#{2,3}\\s+(${CODE})(?:\\s|$|[—–:-])`)
+
+/** The codes of the stages a plan lists, in the order of its headings. */
+function stageCodes(lines: string[]): string[] {
+  return lines.flatMap(l => STAGE_HEADING.exec(l)?.[1] ?? [])
+}
+
 /**
- * How far a plan has got: the stages it lists (`### КОД.N — …`) and how many are done. The plan's own line «Далі: КОД.N»
+ * How far a plan has got: the stages it lists (`## КОД.N …` or `### КОД.N — …`) and how many are done. The plan's own line «Далі: КОД.N»
  * names the stage that is next, so the ones before it are done; «Далі: — план завершено» says all are. A plan without that
  * line, or without stage headings, or whose next stage is not among them, says nothing — the count is not guessed.
  */
 export function stageProgress(text: string): PlanProgress | undefined {
   const lines = text.split(/\r?\n/)
-  const heading = new RegExp(`^###\\s+(${CODE})\\s+[—–-]`)
-  const codes = lines.flatMap(l => heading.exec(l)?.[1] ?? [])
+  const codes = stageCodes(lines)
   const rest = lines.find(l => l.startsWith('Далі:'))?.slice(5).trim()
   if (rest === undefined || codes.length === 0) return undefined
   if (/^[—–-]?\s*план завершено/i.test(rest) || /^плану більше немає/i.test(rest)) return { done: codes.length, total: codes.length }
@@ -235,6 +242,23 @@ export function stageProgress(text: string): PlanProgress | undefined {
   const at = next === undefined ? -1 : codes.indexOf(next)
   return at < 0 ? undefined : { done: at, total: codes.length }
 }
+
+/**
+ * What «i» on the plans tab says: where a plan lies and how it is written, so that the pane reads its stages, and the exact
+ * words with which it is finished. They follow `isPlanDone` and `stageProgress` above: a change to one is a change to both.
+ */
+export const PLAN_RULES: string[] = [
+  'План лежить в agents/architecture/<тека>/<назва>-plan.md. Тека і назва — латиниця, цифри, «_» і «-». Файл <назва>-steps.md йде разом із планом і окремо не показується.',
+  'Перший рядок — «# План: <назва>». Далі рядок «**Статус: …**»: список показує те, що в жирній частині після двокрапки (до 180 символів), а без двокрапки — решту рядка.',
+  'Етапи — заголовки «## КОД.N <назва>» або «### КОД.N — <назва>». КОД — до шести літер, потім крапка й номер (ВТ.3). Заголовок із довшим кодом (СС.У.1) чи з просто числом («### 1. Формула») етапом не вважається.',
+  'Перший рядок «Далі: КОД.N» називає наступний етап: усі етапи перед ним зроблені, і список показує «План n/m». «Далі: — план завершено» (або «Далі: плану більше немає») — зроблені всі. Без цього рядка чи без заголовків етапів кількість не вгадується.',
+  'ВИМОГИ ЗАВЕРШЕННЯ. План іде в «Завершені», коли виконано хоча б одну з трьох умов:',
+  '1) «Далі: — план завершено» (або «Далі: плану більше немає») при наявних заголовках етапів;',
+  '2) «**Статус…**» після двокрапки починається словом «зроблено», «виконано», «реалізовано» або «закрито» («**Статус: виконано.** …»), або каже «план виконано» / «план закрито» / «план завершено»;',
+  '3) статус каже «КОД.a–КОД.b зроблено», де КОД.b — останній заголовок етапу в файлі («**Статус: СС.0–СС.6 зроблено.** …» при останньому «## СС.6 …»).',
+  'Усе менше за це — «узгоджено», «у коді», «відкладено», частина етапів — план не завершує: він лишається в списку. Завершення вгадуванням не визначається.',
+  'Закриваючи план, у тій самій зміні виконати одну з умов — найпростіше, почати статус зі слова «виконано». Інакше панель далі показуватиме план незавершеним.',
+]
 
 /** What «i» says: how the tasks must be kept, so that an agent writes them where and as the pane reads them. */
 export const BACKLOG_RULES: string[] = [
@@ -246,5 +270,5 @@ export const BACKLOG_RULES: string[] = [
   'Закриття: у тій самій зміні поставити [x] і перенести пункт у «Закриті», не видаляти.',
   'Задача з підпунктами (відступ, - [ ]) лишається відкритою, доки виконано кожен підпункт; тоді закривається вся. Підпункти окремими задачами не рахуються.',
   'Одна задача — в одному файлі. Інші файли лише посилаються на неї одним реченням, без прапорця.',
-  'Детальний план — окремо (agents/architecture/…-plan.md), у задачі лише пункт і посилання. Свій план задачі називай словом «План» з великої літери: «План — `agents/architecture/…-plan.md`». Згадка чужого плану з малої («зроблено (план `…`)») своєю не вважається. Таблиця показує «План n/m», коли в плані є етапи «### КОД.N — …» і рядок «Далі: КОД.N» (або «Далі: — план завершено»).',
+  'Детальний план — окремо (agents/architecture/…-plan.md), у задачі лише пункт і посилання. Свій план задачі називай словом «План» з великої літери: «План — `agents/architecture/…-plan.md`». Згадка чужого плану з малої («зроблено (план `…`)») своєю не вважається. Таблиця показує «План n/m», коли в плані є етапи («## КОД.N …» або «### КОД.N — …») і рядок «Далі: КОД.N» (або «Далі: — план завершено»).',
 ]

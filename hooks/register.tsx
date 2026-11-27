@@ -3,7 +3,7 @@ import type { EngineInterface, Register, RenderSurface, Timer } from 'claude-cod
 
 import type { BacklogCategory, BacklogState, BacklogTask, Detail, DetailState, ErrorCache, Memory, Office, PlanEntry, PlanGroup, PlanProgress, PlansState, RawSession, Room, SketchCache, TasksRoom, ThemeChoice, View, Worker } from '../types'
 import { hasLiveAgent } from './agents'
-import { BACKLOG_RULES, bodyAfterTitle, isPlanFile, isPlanFolder, isTaskFile, parseBacklog, planCopyText, planInfo, PLANS_DIR, planStatePrompt, TASKS_DIR, taskBody, taskCopyText, wrapTitle } from './backlog'
+import { BACKLOG_RULES, bodyAfterTitle, isPlanFile, isPlanFolder, isTaskFile, parseBacklog, planCopyText, planInfo, PLAN_RULES, PLANS_DIR, planStatePrompt, TASKS_DIR, taskBody, taskCopyText, wrapTitle } from './backlog'
 import { ack, ago, agoText, byProject, classify, emptyMemory, GROUP_COLOR, GROUP_MARK, groupSessions, parseSessions, RED, summary, WORD } from './data'
 import type { Group } from './data'
 import { askText, decisionText, detailRows, detailScript, mcpName, parseDetail, tasksText, waitsText } from './detail'
@@ -467,6 +467,9 @@ const goTab = ($: EngineInterface, tab: NonNullable<View['tab']>) => update($, v
 
 /** Opens the rules of keeping tasks on the tasks tab, or closes them. */
 const toggleRules = ($: EngineInterface) => update($, view, v => ({ ...v, isRulesOpen: !v.isRulesOpen }))
+
+/** Opens the rules of keeping plans on the plans tab, or closes them. */
+const togglePlanRules = ($: EngineInterface) => update($, view, v => ({ ...v, isPlanRulesOpen: !v.isPlanRulesOpen }))
 
 /** Opens a category's closed tasks on the tasks tab, or folds them. */
 const toggleClosed = ($: EngineInterface, file: string) =>
@@ -1036,13 +1039,27 @@ export const register: Register = on => {
       return (
         <Box flexDirection="column" gap={1}>
           {tabs}
-          <Text dimColor>{isMine && !pl.isMissing ? `${room.name} · незавершених планів: ${planCount}` : room.name}</Text>
+          <Box flexDirection="row" gap={1}>
+            {/* a plain text button, as on the tasks tab: a drawing made anew at each redraw moves the window */}
+            <Button key="plan-rules-toggle" plain onPress={() => void togglePlanRules($)}>
+              ⓘ
+            </Button>
+            <Text dimColor>{isMine && !pl.isMissing ? `${room.name} · незавершених планів: ${planCount}` : room.name}</Text>
+          </Box>
+          {v.isPlanRulesOpen && (
+            <Box flexDirection="column" borderStyle="round" paddingX={1}>
+              <Text bold>Як вести плани і коли план завершений (для агента)</Text>
+              {PLAN_RULES.map(r => (
+                <Text key={r}>{`• ${r}`}</Text>
+              ))}
+            </Box>
+          )}
           {!isMine ? (
             <Text dimColor>Читаю плани…</Text>
           ) : pl.isMissing ? (
-            <Text dimColor>{`У проєкті немає теки ${PLANS_DIR} з планами <назва>-plan.md.`}</Text>
+            <Text dimColor>{`У проєкті немає теки ${PLANS_DIR} з планами <назва>-plan.md. Натисни «i», щоб побачити, як вести плани.`}</Text>
           ) : pl.groups.length === 0 ? (
-            <Text dimColor>{`У теках ${PLANS_DIR} немає жодного плану <назва>-plan.md.`}</Text>
+            <Text dimColor>{`У теках ${PLANS_DIR} немає жодного плану <назва>-plan.md. Натисни «i», щоб побачити, як їх вести.`}</Text>
           ) : (
             <Box flexDirection="column" gap={1}>
               {pl.groups.map(g => {

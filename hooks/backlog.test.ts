@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { BACKLOG_RULES, bodyAfterTitle, isPlanFile, isPlanFolder, isTaskFile, parseBacklog, planCopyText, planInfo, planPathOf, PLAN_STATE_ASK, planStatePrompt, stageProgress, taskBody, taskCopyText, taskTitle, wrapTitle } from './backlog'
+import { BACKLOG_RULES, bodyAfterTitle, isPlanFile, isPlanFolder, isTaskFile, parseBacklog, planCopyText, planInfo, planPathOf, PLAN_RULES, PLAN_STATE_ASK, planStatePrompt, stageProgress, taskBody, taskCopyText, taskTitle, wrapTitle } from './backlog'
 
 const FILE = [
   '# Задачі: банди й бандити',
@@ -201,6 +201,27 @@ test('a plan is finished when it says so in the words it keeps to, and not when 
   expect(done('відкладено (рішення користувача): план не виконується.')).toBe(false)
   expect(planInfo('a-plan.md', '# План\n\nбез статусу\n').isDone).toBeUndefined()
   expect(planInfo('a-plan.md', '# План\n\nДалі: ВТ.1 — x\n\n### ВТ.0 — a\n\n### ВТ.1 — b\n').isDone).toBeUndefined()
+})
+
+test('stages written as «## КОД.N …» count like «### КОД.N — …», and a longer code or a number does not', () => {
+  const text = '# План\n\n**Статус: СС.0–СС.2 зроблено.** Усе.\n\n## Карта\n\n## СС.0 Канон\n\n## СС.1 Функція\n\n## СС.2 Закриття\n\n## СС.У.1 не етап\n\n## 3. Числа\n\n## Ризики\n'
+  expect(planInfo('a-plan.md', text).isDone).toBe(true)
+  // the last stage it lists is СС.2: a status that stops before it is not finished
+  expect(planInfo('a-plan.md', text.replace('СС.0–СС.2 зроблено', 'СС.0–СС.1 зроблено')).isDone).toBeUndefined()
+  expect(stageProgress('Далі: СС.1 — x\n\n## СС.0 Канон\n\n## СС.1 Функція\n\n## СС.2 Закриття\n')).toEqual({ done: 1, total: 3 })
+  expect(stageProgress('Далі: — план завершено\n\n## ВТ.0: a\n\n### ВТ.1 — b\n')).toEqual({ done: 2, total: 2 })
+  expect(stageProgress('Далі: СС.0\n\n## СС.0Канон\n\n#### СС.1 глибше\n')).toBeUndefined()
+})
+
+test('the rules of a plan say where it lies, how its stages are written, and the exact terms of its finish', () => {
+  const all = PLAN_RULES.join('\n')
+  expect(all).toContain('agents/architecture/<тека>/<назва>-plan.md')
+  expect(all).toContain('## КОД.N')
+  expect(all).toContain('### КОД.N — ')
+  expect(all).toContain('Далі: — план завершено')
+  for (const word of ['зроблено', 'виконано', 'реалізовано', 'закрито']) expect(all).toContain(word)
+  expect(all).toContain('КОД.a–КОД.b зроблено')
+  expect(all).toContain('ВИМОГИ ЗАВЕРШЕННЯ')
 })
 
 test('what is copied for a task is its name, its file with the number, and its plan, each with its path; for a plan, its name and file', () => {
