@@ -456,7 +456,7 @@ test('the «Легенда» tab explains every state, follows the theme, and th
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
   // the picture is the first tab
-  expect(await ui.find({ type: 'Button', text: /^Огляд$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'tab-main' })).toBeDefined()
   expect(await ui.find({ type: 'Svg' })).toBeDefined()
   expect(await ui.find({ type: 'Text', text: /^Позначки$/ })).toBeUndefined()
 
@@ -797,7 +797,7 @@ test('the «Налаштування» tab offers the themes in a dropdown, show
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
   // the third tab, beside the legend; the picture is still the first
-  expect(await ui.find({ type: 'Button', text: /^Налаштування$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'tab-settings' })).toBeDefined()
   expect(await ui.find({ type: 'Svg' })).toBeDefined()
 
   await ui.press({ key: 'tab-settings' })
@@ -815,7 +815,7 @@ test('the «Налаштування» tab offers the themes in a dropdown, show
   expect(((await ui.find({ type: 'Select', key: 'theme' })) as any).props.value).toBe('office')
   expect(await ui.find({ type: 'Text', text: /Ізометричний офіс/ })).toBeDefined()
   expect(slashed(written.map(w => w.path))).toEqual(['C:/Users/x/.claude/iso-office.json'])
-  expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'office' })
+  expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'office', rooms: [] })
 
   await ui.press({ key: 'tab-main' })
   await new Promise(r => (globalThis as any).setTimeout(r, 200))
@@ -823,26 +823,39 @@ test('the «Налаштування» tab offers the themes in a dropdown, show
   await ui.unmount()
 })
 
-// the colours the bar of the tabs has under each theme: filled on the desktop, left plain in the terminal
+// the bar of the tabs: black on the desktop whatever the theme, left plain in the terminal
 const barOf = async (ui: any) => (await ui.findAll({ type: 'Box' })).find((b: any) => b.props.backgroundColor)?.props.backgroundColor
 
-test('the top menu bar has the colour of the theme, and none in the terminal', async ($, on) => {
+test('the top menu bar is black with a white line under it, and plain in the terminal', async ($, on) => {
   await startedFresh($, on)
   await new Promise(r => (globalThis as any).setTimeout(r, 300))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
-  const colours: Record<string, string> = {}
   for (const theme of ['galaxy', 'office', 'none']) {
     await $.command.run({ command: 'office', args: `theme ${theme}` })
     await new Promise(r => (globalThis as any).setTimeout(r, 200))
-    colours[theme] = await barOf(ui)
-    expect(colours[theme]).toMatch(/^#[0-9A-Fa-f]{6}$/)
+    expect(await barOf(ui)).toBe('#000000')
   }
-  expect(new Set(Object.values(colours)).size).toBe(3)
+  const texts = await ui.findAll({ type: 'Text' })
+  expect(texts.some((t: any) => /^▁+$/.test(String(t.text)) && t.props.color === '#FFFFFF')).toBe(true)
   await ui.unmount()
 
   const terminal = await $.ui.mount({ ...PANE, surface: 'terminal' })
   expect(await barOf(terminal)).toBeUndefined()
   await terminal.unmount()
+})
+
+const GLOW = ['#FF2D78', '#A31550', '#5A0F2C', '#2A0712']
+const glowOf = async (ui: any) => (await ui.findAll({ type: 'Box' })).filter((b: any) => GLOW.includes(b.props.backgroundColor)).map((b: any) => b.props.backgroundColor)
+
+test('the chosen tab glows neon pink on both sides, bright at the edge; the others are bare white labels', async ($, on) => {
+  await startedFresh($, on)
+  await new Promise(r => (globalThis as any).setTimeout(r, 300))
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await glowOf(ui)).toEqual([...GLOW, ...[...GLOW].reverse()])
+  await ui.press({ key: 'tab-legend' })
+  await new Promise(r => (globalThis as any).setTimeout(r, 200))
+  expect(await glowOf(ui)).toHaveLength(GLOW.length * 2)
+  await ui.unmount()
 })
 
 test('the filter is an icon with a dropdown of projects, each ticked or not, and keeps the ticked ones', async ($, on) => {
@@ -896,7 +909,7 @@ test('the theme «Відсутня» draws no picture: the lists stand alone, an
   await ui.press({ key: 'tab-settings' })
   await ui.select({ key: 'theme', value: 'none' })
   await new Promise(r => (globalThis as any).setTimeout(r, 200))
-  expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'none' })
+  expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'none', rooms: [] })
 
   await ui.press({ key: 'tab-main' })
   await new Promise(r => (globalThis as any).setTimeout(r, 200))
@@ -918,7 +931,7 @@ test('the theme «Відсутня» draws no picture: the lists stand alone, an
 test('/office theme none and /office settings; a bare /office theme leaves «none» for the galaxies', async ($, on) => {
   await startedFresh($, on)
   expect((await $.command.run({ command: 'office', args: 'theme none' })).text).toBe('Theme: none.')
-  expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'none' })
+  expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'none', rooms: [] })
   expect((await $.command.run({ command: 'office', args: 'theme' })).text).toBe('Theme: galaxies.')
   expect((await $.command.run({ command: 'office', args: 'settings' })).text).toBe('Settings tab opened.')
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -987,14 +1000,14 @@ test('with one project in the office and nothing chosen there is no «Задач
   await pause(400)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Button', key: 'tab-tasks' })).toBeUndefined()
-  expect(await ui.find({ type: 'Button', text: /^Огляд$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'tab-main' })).toBeDefined()
   await ui.unmount()
 })
 
 test('the «Задачі» tab is there only while one project is chosen alone', async ($, on) => {
   const ui = await withTasks($, on)
   expect(await ui.find({ type: 'Button', key: 'tab-tasks' })).toBeDefined()
-  expect(await ui.find({ type: 'Button', text: /^Задачі$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'tab-tasks' })).toBeDefined()
   // two projects ticked: no tab
   await ui.press({ key: 'filter-d:/work/other' })
   expect(await ui.find({ type: 'Button', key: 'tab-tasks' })).toBeUndefined()
@@ -1200,7 +1213,7 @@ const PLAN_FILES = {
 test('the «Плани» tab is beside «Задачі», and lists the plans not finished grouped by folder, each with its status and how far it has got', async ($, on) => {
   const ui = await withTasks($, on)
   planFiles = PLAN_FILES
-  expect(await ui.find({ type: 'Button', key: 'tab-plans', text: /^Плани$/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button', key: 'tab-plans' })).toBeDefined()
   await ui.press({ key: 'tab-plans' })
   await pause(300)
 
@@ -1433,5 +1446,32 @@ test('a plan whose name holds what means something to cmd still opens one link o
   expect(links[0]!.split('&')).toHaveLength(2)
   expect(/^claude:\/\/code\/new\?folder=[A-Za-z0-9._~%-]+\^&q=[A-Za-z0-9._~%-]+$/.test(links[0]!)).toBe(true)
   expect(askedPrompt(links[0]!)).toContain('План: A & calc "x" | y %PATH% ^z')
+  await ui.unmount()
+})
+
+test('the projects ticked in the filter are written to the settings file, and read back at the next start', async ($, on) => {
+  await startedFresh($, on)
+  more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\work\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  await $.command.run({ command: 'office', args: 'theme none' })
+  await pause(400)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  written.length = 0
+  await ui.press({ key: 'filter-toggle' })
+  await ui.press({ key: 'filter-d:/work/my project' })
+  expect(JSON.parse(written[written.length - 1]!.text)).toEqual({ theme: 'none', rooms: ['d:/work/my project'] })
+  // «all» clears the list
+  await ui.press({ key: 'filter-all' })
+  expect(JSON.parse(written[written.length - 1]!.text)).toEqual({ theme: 'none', rooms: [] })
+  await ui.unmount()
+})
+
+test('the projects the settings file names are ticked in the filter at the start', async ($, on) => {
+  await startedFresh($, on, JSON.stringify({ theme: 'none', rooms: ['d:/work/my project', 'd:/gone'] }))
+  more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\work\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  await $.command.run({ command: 'office', args: 'theme none' })
+  await pause(400)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  // a project that is no longer there is passed over; the one that is stays ticked
+  expect(await ui.find({ type: 'Text', text: /^Проєкти: 1 з 2$/ })).toBeDefined()
   await ui.unmount()
 })

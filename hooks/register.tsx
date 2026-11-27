@@ -14,7 +14,7 @@ import { galaxySvg, REST_COLOR, steady } from './galaxy'
 import { legend } from './legend'
 import { claudeDir } from './paths'
 import { planProgress } from './plan'
-import { barColor, DEFAULT_SETTINGS, isTheme, parseSettings, serializeSettings, settingsPath, THEMES } from './settings'
+import { DEFAULT_SETTINGS, isTheme, parseSettings, serializeSettings, settingsPath, THEMES } from './settings'
 import { needsSketch, nextSketches, parseSketches, sketchLook, sketchOffset, sketchScript, withSketches } from './sketch'
 import type { Label, Spot } from './floor'
 import { ICON_H, ICON_W, iconSvg } from './icons'
@@ -76,6 +76,16 @@ const BADGE_COLS = 12
 const COLS_PER_CHAR = 1.25
 // «План n/m» on a task: a soft blue that reads on a light and on a dark theme
 const PLAN_COLOR = '#6F9BD1'
+
+// the bar of the tabs on the desktop: black, white text and line under it, the chosen tab with a neon pink glow on both sides
+const BAR_COLOR = '#000000'
+const BAR_TEXT = '#FFFFFF'
+/** Space above and below the buttons: a step of the desktop's own scale (a plain number would be whole rows of text). */
+const BAR_PADDING_Y = 'sm'
+/** The neon of the chosen tab, from the bright edge to the faint end next to the label: a column of one cell for each step. */
+const NEON_GLOW = ['#FF2D78', '#A31550', '#5A0F2C', '#2A0712']
+/** The white line under the bar: longer than any pane is wide, cut at its edge. */
+const BAR_LINE = '▁'.repeat(400)
 
 // a poll that has not answered in this long is taken for lost, so one hung call cannot stop the office for good
 const STUCK_MS = 20000
@@ -436,14 +446,19 @@ async function pick($: EngineInterface, id: string) {
 }
 
 /** Keeps only these projects in the pane; none: all of them. */
-const setRooms = ($: EngineInterface, keys: string[]) => update($, view, v => ({ ...v, rooms: keys, note: '' }))
+async function setRooms($: EngineInterface, keys: string[]) {
+  await update($, view, v => ({ ...v, rooms: keys, note: '' }))
+  await saveSettings($)
+}
 
 /** Ticks a project in the filter, or unticks it. */
-const toggleRoom = ($: EngineInterface, key: string) =>
-  update($, view, v => {
+async function toggleRoom($: EngineInterface, key: string) {
+  await update($, view, v => {
     const kept = v.rooms ?? []
     return { ...v, rooms: kept.includes(key) ? kept.filter(k => k !== key) : [...kept, key], note: '' }
   })
+  await saveSettings($)
+}
 
 /** Opens the filter's dropdown of projects, or closes it. */
 const toggleFilter = ($: EngineInterface) => update($, view, v => ({ ...v, isFilterOpen: !v.isFilterOpen }))
@@ -746,19 +761,20 @@ async function loadSettings($: EngineInterface) {
   try {
     const base = await claudeBase($)
     if (!base) return
-    const { theme } = parseSettings(await $.fs.read(settingsPath(base)))
-    await update($, view, v => ({ ...v, theme }))
+    const { theme, rooms } = parseSettings(await $.fs.read(settingsPath(base)))
+    await update($, view, v => ({ ...v, theme, rooms }))
   } catch {
     // no file yet, or it cannot be read: the defaults stand
   }
 }
 
 /** Writes the settings to their file; the pane says so under the picture when that fails, and the choice still holds for the session. */
-async function saveSettings($: EngineInterface, theme: ThemeChoice) {
+async function saveSettings($: EngineInterface) {
   try {
     const base = await claudeBase($)
     if (!base) throw new Error('теку Claude не знайдено')
-    await $.fs.write(settingsPath(base), serializeSettings({ ...DEFAULT_SETTINGS, theme }))
+    const v = await read($, view)
+    await $.fs.write(settingsPath(base), serializeSettings({ theme: v.theme ?? DEFAULT_SETTINGS.theme, rooms: v.rooms ?? [] }))
   } catch (err) {
     await update($, view, v => ({ ...v, note: `Не вдалося зберегти налаштування: ${String(err instanceof Error ? err.message : err).slice(0, 100)}` }))
   }
@@ -767,7 +783,7 @@ async function saveSettings($: EngineInterface, theme: ThemeChoice) {
 /** Chooses how the work is drawn, for now and for the next start. */
 async function setTheme($: EngineInterface, theme: ThemeChoice) {
   await update($, view, v => ({ ...v, theme, note: '' }))
-  await saveSettings($, theme)
+  await saveSettings($)
 }
 
 const waiting = (rooms: Room[]) => rooms.flatMap(r => r.workers.filter(w => w.kind === 'wait'))
@@ -869,31 +885,61 @@ export const register: Register = on => {
       )
 
     // the tabs: the picture with its lists, the tasks of the project chosen alone (when there is one), the legend that
-    // explains every state, and the settings. The bar they sit on has the colour of the theme; the terminal draws no fills,
-    // so it stays plain there
-    const tabsFor = (tab: NonNullable<View['tab']>, tasksRoom: TasksRoom | undefined) => (
-      <Box flexDirection="row" gap={1} paddingX={1} {...(e.surface === 'terminal' ? {} : { backgroundColor: barColor(theme) })}>
-        <Button key="tab-main" variant={tab === 'main' ? 'primary' : 'secondary'} onPress={() => void goTab($, 'main')}>
-          Огляд
-        </Button>
-        {tasksRoom && (
-          <Button key="tab-tasks" variant={tab === 'tasks' ? 'primary' : 'secondary'} onPress={() => void openTasks($, tasksRoom)}>
-            Задачі
-          </Button>
-        )}
-        {tasksRoom && (
-          <Button key="tab-plans" variant={tab === 'plans' ? 'primary' : 'secondary'} onPress={() => void openPlans($, tasksRoom)}>
-            Плани
-          </Button>
-        )}
-        <Button key="tab-legend" variant={tab === 'legend' ? 'primary' : 'secondary'} onPress={() => void goTab($, 'legend')}>
-          Легенда
-        </Button>
-        <Button key="tab-settings" variant={tab === 'settings' ? 'primary' : 'secondary'} onPress={() => void goTab($, 'settings')}>
-          Налаштування
-        </Button>
-      </Box>
-    )
+    // explains every state, and the settings. On the desktop they sit on a black bar with a white line under it: the buttons
+    // are bare white labels, and the chosen one has a neon pink glow on both sides, bright at the edge and fading towards the label.
+    // The terminal draws no fills and no colours of a button, so it keeps its plain buttons
+    const tabsFor = (tab: NonNullable<View['tab']>, tasksRoom: TasksRoom | undefined) => {
+      const isTerminal = e.surface === 'terminal'
+      const tabButton = (id: NonNullable<View['tab']>, label: string, onPress: () => void) => {
+        const key = `tab-${id}`
+        const isActive = tab === id
+        if (isTerminal)
+          return (
+            <Button key={key} variant={isActive ? 'primary' : 'secondary'} onPress={onPress}>
+              {label}
+            </Button>
+          )
+        // the chosen tab has a glow on both sides: a column of one cell for each step, bright at the edge, fading towards the
+        // label, the same on the other side
+        return (
+          <Box key={`slot-${id}`} flexDirection="row" backgroundColor={BAR_COLOR}>
+            {isActive && NEON_GLOW.map(c => <Box key={`l${c}`} width={1} backgroundColor={c} />)}
+            <Button key={key} plain onPress={onPress}>
+              <Text color={BAR_TEXT} bold={isActive}>
+                {label}
+              </Text>
+            </Button>
+            {isActive && [...NEON_GLOW].reverse().map(c => <Box key={`r${c}`} width={1} backgroundColor={c} />)}
+          </Box>
+        )
+      }
+      const buttons = (
+        <Box
+          flexDirection="row"
+          gap={1}
+          paddingX={1}
+          {...(isTerminal ? {} : { paddingY: BAR_PADDING_Y, backgroundColor: BAR_COLOR })}
+        >
+          {tabButton('main', 'Огляд', () => void goTab($, 'main'))}
+          {tasksRoom && tabButton('tasks', 'Задачі', () => void openTasks($, tasksRoom))}
+          {tasksRoom && tabButton('plans', 'Плани', () => void openPlans($, tasksRoom))}
+          {tabButton('legend', 'Легенда', () => void goTab($, 'legend'))}
+          {tabButton('settings', 'Налаштування', () => void goTab($, 'settings'))}
+        </Box>
+      )
+      if (isTerminal) return buttons
+      // a Box has a border on all four sides or none: the white line is a row of the lowest eighth-blocks along the bottom edge
+      return (
+        <Box flexDirection="column" backgroundColor={BAR_COLOR}>
+          {buttons}
+          <Box overflow="hidden" backgroundColor={BAR_COLOR}>
+            <Text color={BAR_TEXT} backgroundColor={BAR_COLOR} size="caption" wrap="truncate">
+              {BAR_LINE}
+            </Text>
+          </Box>
+        </Box>
+      )
+    }
 
     // what the tasks and the plans tabs share: «План n/m» in soft blue, and a name cut into lines by the width of the pane,
     // each line a button (a button of the desktop does not wrap its label)

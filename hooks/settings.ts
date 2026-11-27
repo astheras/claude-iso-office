@@ -9,27 +9,27 @@ import type { ThemeChoice } from '../types'
 export type Settings = {
   /** how the work is drawn: nothing (the lists alone), the isometric office, or the galaxies */
   theme: ThemeChoice
+  /** keys of the projects the filter keeps; none: the whole office */
+  rooms: string[]
 }
 
-export const DEFAULT_SETTINGS: Settings = { theme: 'galaxy' }
+export const DEFAULT_SETTINGS: Settings = { theme: 'galaxy', rooms: [] }
 
-const DEFAULT_BAR = '#2B3A67'
+// a file is a person's to edit: a list longer than this, or a key longer than that, is not the filter's
+const MAX_ROOMS = 200
+const MAX_KEY_CHARS = 500
 
 /** The name of the file, in the folder of Claude's files. */
 export const SETTINGS_FILE = 'iso-office.json'
 
 /**
- * What the «Налаштування» tab offers for the theme, in the order shown: the name, a line under it, and the colour of the
- * top menu bar. The bar colours are mid-tones that keep the buttons on them readable on a light and on a dark app theme.
+ * What the «Налаштування» tab offers for the theme, in the order shown: the name and a line under it.
  */
-export const THEMES: { key: ThemeChoice; title: string; hint: string; bar: string }[] = [
-  { key: 'none', title: 'Відсутня', hint: 'Без графіки: лише списки сесій під вкладками.', bar: '#6B7280' },
-  { key: 'office', title: 'Офіс', hint: 'Ізометричний офіс: проєкт — кімната, сесія — працівник.', bar: '#B08D57' },
-  { key: 'galaxy', title: 'Галактика', hint: 'Небо галактик: проєкт — галактика, сесія — зірка, кроки плану — планети.', bar: '#2B3A67' },
+export const THEMES: { key: ThemeChoice; title: string; hint: string }[] = [
+  { key: 'none', title: 'Відсутня', hint: 'Без графіки: лише списки сесій під вкладками.' },
+  { key: 'office', title: 'Офіс', hint: 'Ізометричний офіс: проєкт — кімната, сесія — працівник.' },
+  { key: 'galaxy', title: 'Галактика', hint: 'Небо галактик: проєкт — галактика, сесія — зірка, кроки плану — планети.' },
 ]
-
-/** The colour of the top menu bar for a theme. */
-export const barColor = (theme: ThemeChoice): string => THEMES.find(t => t.key === theme)?.bar ?? DEFAULT_BAR
 
 export const isTheme = (v: unknown): v is ThemeChoice => THEMES.some(t => t.key === v)
 
@@ -37,15 +37,16 @@ export const isTheme = (v: unknown): v is ThemeChoice => THEMES.some(t => t.key 
 export function parseSettings(text: string): Settings {
   try {
     const j: unknown = JSON.parse(text)
-    const theme = j && typeof j === 'object' ? (j as { theme?: unknown }).theme : undefined
-    return { theme: isTheme(theme) ? theme : DEFAULT_SETTINGS.theme }
+    const o = j && typeof j === 'object' ? (j as { theme?: unknown; rooms?: unknown }) : {}
+    const rooms = Array.isArray(o.rooms) ? o.rooms.filter((k): k is string => typeof k === 'string' && k !== '' && k.length <= MAX_KEY_CHARS).slice(0, MAX_ROOMS) : []
+    return { theme: isTheme(o.theme) ? o.theme : DEFAULT_SETTINGS.theme, rooms }
   } catch {
     return { ...DEFAULT_SETTINGS }
   }
 }
 
 /** The text of the file for these settings: indented, with a closing newline, easy to read and to edit. */
-export const serializeSettings = (s: Settings): string => `${JSON.stringify({ theme: s.theme }, null, 2)}\n`
+export const serializeSettings = (s: Settings): string => `${JSON.stringify({ theme: s.theme, rooms: s.rooms }, null, 2)}\n`
 
 /** Where the file is, given the folder of Claude's files (forward slashes, none at the end). */
 export const settingsPath = (claudeFolder: string): string => `${claudeFolder}/${SETTINGS_FILE}`

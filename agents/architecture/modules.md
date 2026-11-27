@@ -13,7 +13,7 @@
 | `hooks/plan.ts` | план чату з викликів `update_plan` / `wrap_up` у транскрипті |
 | `hooks/tasks.ts` | фонові задачі (команди, монітори) з транскрипту |
 | `hooks/paths.ts` | де тека Claude (`CLAUDE_CONFIG_DIR`), вирази шляхів для PowerShell |
-| `hooks/settings.ts` | `iso-office.json`: теми (`THEMES`), розбір і запис |
+| `hooks/settings.ts` | `iso-office.json`: теми (`THEMES`), фільтр проєктів (`rooms`), розбір і запис |
 | `hooks/floor.ts`, `hooks/figures.ts`, `hooks/iso.ts` | тема «Офіс»: сцена, фігурки, ізометрія; спільні SVG-хелпери (`esc`, `hash`, `n1`) |
 | `hooks/galaxy.ts` | тема «Галактика»; `steady()` проти перемальовування без змін |
 | `hooks/backlog.ts` | вкладка «Задачі»: розбір файлу категорії (`parseBacklog`, `taskTitle`, `isTaskFile`), тіло задачі (`taskBody`), прогрес плану (`stageProgress`, `planPathOf`), вкладка «Плани» (`planInfo`, `isPlanFile`, `isPlanFolder`, `PLANS_DIR`), правила ведення задач для агента під «i» (`BACKLOG_RULES`) |
