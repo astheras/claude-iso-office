@@ -309,6 +309,8 @@ export type BacklogState = {
 export type View = {
   /** keys of the projects the filter keeps; none: the whole office */
   rooms: string[]
+  /** a session picked in the lists switches the filter to its own project (a setting, kept in the file) */
+  isAutoFilter?: boolean
   /** the filter's dropdown of projects is open */
   isFilterOpen?: boolean
   /** worker id, or '' for nobody */

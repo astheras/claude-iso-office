@@ -5,7 +5,7 @@ import { DEFAULT_SETTINGS, parseSettings, serializeSettings, settingsPath, THEME
 test('a saved theme is read back, in the three the pane offers', () => {
   expect(THEMES.map(t => t.key)).toEqual(['none', 'office', 'galaxy'])
   for (const theme of ['none', 'office', 'galaxy'] as const) {
-    expect(parseSettings(serializeSettings({ theme, rooms: [] }))).toEqual({ theme, rooms: [] })
+    expect(parseSettings(serializeSettings({ theme, rooms: [], isAutoFilter: false }))).toEqual({ theme, rooms: [], isAutoFilter: false })
   }
 })
 
@@ -18,12 +18,12 @@ test('what is missing, wrong or not JSON is the default, and other keys do no ha
   expect(parseSettings('{}')).toEqual(DEFAULT_SETTINGS)
   expect(parseSettings('{"theme":"sky"}')).toEqual(DEFAULT_SETTINGS)
   expect(parseSettings('{"theme":3}')).toEqual(DEFAULT_SETTINGS)
-  expect(parseSettings('{"theme":"office","other":1}')).toEqual({ theme: 'office', rooms: [] })
+  expect(parseSettings('{"theme":"office","other":1}')).toEqual({ theme: 'office', rooms: [], isAutoFilter: false })
 })
 
 test('the projects the filter keeps are read back; what is not a list of plain keys is none', () => {
   const rooms = ['d:/work/my project', 'd:/work/other']
-  expect(parseSettings(serializeSettings({ theme: 'office', rooms }))).toEqual({ theme: 'office', rooms })
+  expect(parseSettings(serializeSettings({ theme: 'office', rooms, isAutoFilter: false }))).toEqual({ theme: 'office', rooms, isAutoFilter: false })
   // a file of an older version has no list: the whole office
   expect(parseSettings('{"theme":"none"}').rooms).toEqual([])
   expect(parseSettings('{"rooms":"d:/x"}').rooms).toEqual([])

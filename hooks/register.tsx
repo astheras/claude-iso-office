@@ -442,7 +442,21 @@ async function loadDetail($: EngineInterface, id: string) {
 async function pick($: EngineInterface, id: string) {
   const opening = (await read($, view)).selected !== id
   await update($, view, v => ({ ...v, selected: opening ? id : '', note: '' }))
-  if (opening) void loadDetail($, id)
+  if (opening) {
+    void loadDetail($, id)
+    await followProject($, id)
+  }
+}
+
+/**
+ * With the setting on, a chat that is opened from a project the filter does not keep turns the filter to that project alone.
+ * A chat of a project the filter already keeps (or a chat of no known project) leaves it as it is.
+ */
+async function followProject($: EngineInterface, id: string) {
+  const v = await read($, view)
+  if (!v.isAutoFilter) return
+  const room = (await read($, office)).rooms.find(r => r.workers.some(w => w.id === id))
+  if (room && !(v.rooms ?? []).includes(room.key)) await setRooms($, [room.key])
 }
 
 /** Keeps only these projects in the pane; none: all of them. */
@@ -764,8 +778,8 @@ async function loadSettings($: EngineInterface) {
   try {
     const base = await claudeBase($)
     if (!base) return
-    const { theme, rooms } = parseSettings(await $.fs.read(settingsPath(base)))
-    await update($, view, v => ({ ...v, theme, rooms }))
+    const { theme, rooms, isAutoFilter } = parseSettings(await $.fs.read(settingsPath(base)))
+    await update($, view, v => ({ ...v, theme, rooms, isAutoFilter }))
   } catch {
     // no file yet, or it cannot be read: the defaults stand
   }
@@ -777,7 +791,7 @@ async function saveSettings($: EngineInterface) {
     const base = await claudeBase($)
     if (!base) throw new Error('теку Claude не знайдено')
     const v = await read($, view)
-    await $.fs.write(settingsPath(base), serializeSettings({ theme: v.theme ?? DEFAULT_SETTINGS.theme, rooms: v.rooms ?? [] }))
+    await $.fs.write(settingsPath(base), serializeSettings({ theme: v.theme ?? DEFAULT_SETTINGS.theme, rooms: v.rooms ?? [], isAutoFilter: v.isAutoFilter ?? DEFAULT_SETTINGS.isAutoFilter }))
   } catch (err) {
     await update($, view, v => ({ ...v, note: `Не вдалося зберегти налаштування: ${String(err instanceof Error ? err.message : err).slice(0, 100)}` }))
   }
@@ -786,6 +800,12 @@ async function saveSettings($: EngineInterface) {
 /** Chooses how the work is drawn, for now and for the next start. */
 async function setTheme($: EngineInterface, theme: ThemeChoice) {
   await update($, view, v => ({ ...v, theme, note: '' }))
+  await saveSettings($)
+}
+
+/** Turns on or off the filter that follows the chat that is opened. */
+async function toggleAutoFilter($: EngineInterface) {
+  await update($, view, v => ({ ...v, isAutoFilter: !v.isAutoFilter, note: '' }))
   await saveSettings($)
 }
 
@@ -1482,6 +1502,11 @@ export const register: Register = on => {
             }}
           />
           <Text dimColor>{THEMES.find(t => t.key === theme)?.hint ?? ''}</Text>
+          <Text bold>Фільтр проєктів</Text>
+          <Button key="auto-filter" plain onPress={() => void toggleAutoFilter($)}>
+            {v.isAutoFilter ? '☑' : '☐'} Перемикати фільтр на проєкт обраної сесії
+          </Button>
+          <Text dimColor>Коли обрана сесія з проєкту, якого немає серед відмічених у фільтрі, фільтр лишає лише цей проєкт.</Text>
           {v.note && <Text color="red">{v.note}</Text>}
         </Box>
       )

@@ -815,7 +815,7 @@ test('the «Налаштування» tab offers the themes in a dropdown, show
   expect(((await ui.find({ type: 'Select', key: 'theme' })) as any).props.value).toBe('office')
   expect(await ui.find({ type: 'Text', text: /Ізометричний офіс/ })).toBeDefined()
   expect(slashed(written.map(w => w.path))).toEqual(['C:/Users/x/.claude/iso-office.json'])
-  expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'office', rooms: [] })
+  expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'office', rooms: [], isAutoFilter: false })
 
   await ui.press({ key: 'tab-main' })
   await new Promise(r => (globalThis as any).setTimeout(r, 200))
@@ -909,7 +909,7 @@ test('the theme «Відсутня» draws no picture: the lists stand alone, an
   await ui.press({ key: 'tab-settings' })
   await ui.select({ key: 'theme', value: 'none' })
   await new Promise(r => (globalThis as any).setTimeout(r, 200))
-  expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'none', rooms: [] })
+  expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'none', rooms: [], isAutoFilter: false })
 
   await ui.press({ key: 'tab-main' })
   await new Promise(r => (globalThis as any).setTimeout(r, 200))
@@ -931,7 +931,7 @@ test('the theme «Відсутня» draws no picture: the lists stand alone, an
 test('/office theme none and /office settings; a bare /office theme leaves «none» for the galaxies', async ($, on) => {
   await startedFresh($, on)
   expect((await $.command.run({ command: 'office', args: 'theme none' })).text).toBe('Theme: none.')
-  expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'none', rooms: [] })
+  expect(JSON.parse(written[written.length - 1].text)).toEqual({ theme: 'none', rooms: [], isAutoFilter: false })
   expect((await $.command.run({ command: 'office', args: 'theme' })).text).toBe('Theme: galaxies.')
   expect((await $.command.run({ command: 'office', args: 'settings' })).text).toBe('Settings tab opened.')
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -1477,10 +1477,10 @@ test('the projects ticked in the filter are written to the settings file, and re
   written.length = 0
   await ui.press({ key: 'filter-toggle' })
   await ui.press({ key: 'filter-d:/work/my project' })
-  expect(JSON.parse(written[written.length - 1]!.text)).toEqual({ theme: 'none', rooms: ['d:/work/my project'] })
+  expect(JSON.parse(written[written.length - 1]!.text)).toEqual({ theme: 'none', rooms: ['d:/work/my project'], isAutoFilter: false })
   // «all» clears the list
   await ui.press({ key: 'filter-all' })
-  expect(JSON.parse(written[written.length - 1]!.text)).toEqual({ theme: 'none', rooms: [] })
+  expect(JSON.parse(written[written.length - 1]!.text)).toEqual({ theme: 'none', rooms: [], isAutoFilter: false })
   await ui.unmount()
 })
 
@@ -1492,5 +1492,57 @@ test('the projects the settings file names are ticked in the filter at the start
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   // a project that is no longer there is passed over; the one that is stays ticked
   expect(await ui.find({ type: 'Text', text: /^Проєкти: 1 з 2$/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('with «follow the opened chat» on, opening a chat of a project the filter does not keep turns the filter to that project', async ($, on) => {
+  await startedFresh($, on)
+  more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\\work\\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  await $.command.run({ command: 'office', args: 'theme none' })
+  await pause(400)
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+
+  // off by default: a chat opened leaves the filter alone
+  await ui.press({ key: 'tab-settings' })
+  expect(await ui.find({ type: 'Button', text: /^☐ Перемикати фільтр/ })).toBeDefined()
+  await ui.press({ key: 'tab-main' })
+  await ui.press({ key: 'pick-x' })
+  await pause(200)
+  expect(await ui.find({ type: 'Text', text: /Проєкти: усі \(2\)/ })).toBeDefined()
+  await ui.press({ key: 'pick-x' })
+
+  // on, and written to the file
+  await ui.press({ key: 'tab-settings' })
+  await ui.press({ key: 'auto-filter' })
+  expect(await ui.find({ type: 'Button', text: /^☑ Перемикати фільтр/ })).toBeDefined()
+  expect(JSON.parse(written[written.length - 1]!.text)).toEqual({ theme: 'none', rooms: [], isAutoFilter: true })
+  await ui.press({ key: 'tab-main' })
+
+  // a chat of the other project: the filter is that project alone
+  await ui.press({ key: 'pick-x' })
+  await pause(200)
+  expect(await ui.find({ type: 'Text', text: /Проєкти: 1 з 2/ })).toBeDefined()
+  expect(JSON.parse(written[written.length - 1]!.text).rooms).toEqual(['d:/work/other'])
+  // closing the chat leaves the filter as it is
+  await ui.press({ key: 'pick-x' })
+  expect(JSON.parse(written[written.length - 1]!.text).rooms).toEqual(['d:/work/other'])
+
+  // a project the filter keeps already: nothing changes; both ticked, the chat of either opens as it is
+  await ui.press({ key: 'filter-toggle' })
+  await ui.press({ key: 'filter-d:/work/my project' })
+  await ui.press({ key: 'filter-toggle' })
+  written.length = 0
+  await ui.press({ key: 'pick-a' })
+  await pause(200)
+  expect(written).toHaveLength(0)
+  expect(await ui.find({ type: 'Text', text: /Проєкти: 2 з 2/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the setting of the following filter is read back at the start', async ($, on) => {
+  await startedFresh($, on, JSON.stringify({ theme: 'none', rooms: [], isAutoFilter: true }))
+  await $.command.run({ command: 'office', args: 'settings' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Button', text: /^☑ Перемикати фільтр/ })).toBeDefined()
   await ui.unmount()
 })
