@@ -4,7 +4,7 @@ import type { EngineInterface, Register, RenderSurface, Timer } from 'claude-cod
 import type { BacklogCategory, BacklogState, BacklogTask, Detail, DetailState, ErrorCache, Memory, Office, PlanEntry, PlanGroup, PlanProgress, PlansState, RawSession, Room, SketchCache, TasksRoom, ThemeChoice, View, Worker } from '../types'
 import { hasLiveAgent } from './agents'
 import { BACKLOG_RULES, bodyAfterTitle, isPlanFile, isPlanFolder, isTaskFile, parseBacklog, planCopyText, planInfo, PLAN_RULES, PLANS_DIR, planStatePrompt, TASKS_DIR, taskBody, taskCopyText, wrapTitle } from './backlog'
-import { ack, ago, agoText, byProject, classify, emptyMemory, GROUP_COLOR, GROUP_MARK, groupSessions, parseSessions, RED, summary, WORD } from './data'
+import { ack, ago, agoText, byProject, classify, emptyMemory, GROUP_COLOR, GROUP_MARK, focusedSessionId, groupSessions, parseSessions, RED, summary, WORD } from './data'
 import type { Group } from './data'
 import { askText, decisionText, detailRows, detailScript, mcpName, parseDetail, tasksText, waitsText } from './detail'
 import { currentSvg } from './current'
@@ -119,6 +119,9 @@ let plansReadAt = 0
 let isReadingPlans = false
 let pollStartedAt = 0
 let lastPollAt = 0
+// the session that was in front of the person at the last poll, and when: kept here, as a write to the pane's state would redraw it
+let lastFocusedId: string | undefined
+let lastFocusedAt = 0
 let ticker: Timer | undefined
 
 const textOf = (content: unknown): string =>
@@ -147,6 +150,16 @@ async function ownSession($: EngineInterface, id: string | undefined): Promise<R
     if (r.isError) return undefined
     const s: unknown = JSON.parse(textOf(r.content))
     return s && typeof s === 'object' && (s as RawSession).sessionId === id ? (s as RawSession) : undefined
+  } catch {
+    return undefined
+  }
+}
+
+/** The session in front of the person in the app's window, or nobody when the layout cannot be read. */
+async function focusedSession($: EngineInterface): Promise<string | undefined> {
+  try {
+    const r = await $.mcp.call('ccd_window', 'get_window_layout', {})
+    return r.isError ? undefined : focusedSessionId(textOf(r.content))
   } catch {
     return undefined
   }
@@ -274,10 +287,11 @@ async function poll($: EngineInterface) {
   pollStartedAt = t
   try {
     const me = await ownId($)
-    const [r, own, asking] = await Promise.all([
+    const [r, own, asking, focused] = await Promise.all([
       $.mcp.call('ccd_session_mgmt', 'list_sessions', { limit: 100 }),
       ownSession($, me),
       waitingSessions($),
+      focusedSession($),
     ])
     if (r.isError) throw new Error(textOf(r.content).slice(0, 200))
     const listed = parseSessions(textOf(r.content))
@@ -308,6 +322,7 @@ async function poll($: EngineInterface) {
     if (JSON.stringify(rooms) !== JSON.stringify(prevOffice.rooms) || prevOffice.error) {
       await update($, office, () => ({ at: now, rooms }))
     }
+    await followFocus($, me, focused, rooms, now)
     const status = `Office: ${summary(rooms)}`
     if (status !== lastStatus) {
       lastStatus = status
@@ -442,21 +457,7 @@ async function loadDetail($: EngineInterface, id: string) {
 async function pick($: EngineInterface, id: string) {
   const opening = (await read($, view)).selected !== id
   await update($, view, v => ({ ...v, selected: opening ? id : '', note: '' }))
-  if (opening) {
-    void loadDetail($, id)
-    await followProject($, id)
-  }
-}
-
-/**
- * With the setting on, a chat that is opened from a project the filter does not keep turns the filter to that project alone.
- * A chat of a project the filter already keeps (or a chat of no known project) leaves it as it is.
- */
-async function followProject($: EngineInterface, id: string) {
-  const v = await read($, view)
-  if (!v.isAutoFilter) return
-  const room = (await read($, office)).rooms.find(r => r.workers.some(w => w.id === id))
-  if (room && !(v.rooms ?? []).includes(room.key)) await setRooms($, [room.key])
+  if (opening) void loadDetail($, id)
 }
 
 /** Keeps only these projects in the pane; none: all of them. */
@@ -472,6 +473,39 @@ async function toggleRoom($: EngineInterface, key: string) {
     return { ...v, rooms: kept.includes(key) ? kept.filter(k => k !== key) : [...kept, key], note: '' }
   })
   await saveSettings($)
+}
+
+/**
+ * The setting «follow the session in front», as the settings file has it now: it may have been turned on in another session
+ * after this one began, and this one reads the file only at its start.
+ */
+async function refreshAutoFilter($: EngineInterface) {
+  try {
+    const base = await claudeBase($)
+    if (!base) return
+    const { isAutoFilter } = parseSettings(await $.fs.read(settingsPath(base)))
+    if (isAutoFilter !== !!(await read($, view)).isAutoFilter) await update($, view, v => ({ ...v, isAutoFilter }))
+  } catch {
+    // no file, or it cannot be read: the setting stays as it is
+  }
+}
+
+/**
+ * With the setting on, the person coming to this session (it was not the one in front at the last look, or nobody looked for
+ * a while: a chat behind another may not poll) turns the filter to this session's project alone, unless the filter keeps it
+ * already. Only this session does it, when it is the one in front: no other session writes the settings file for it.
+ */
+async function followFocus($: EngineInterface, me: string | undefined, focused: string | undefined, rooms: Room[], now: number) {
+  if (focused === undefined) return
+  const isArrival = !!me && focused === me && (lastFocusedId !== me || now - lastFocusedAt > POLL_MS * 4)
+  lastFocusedId = focused
+  lastFocusedAt = now
+  if (!isArrival) return
+  await refreshAutoFilter($)
+  const v = await read($, view)
+  if (!v.isAutoFilter) return
+  const room = rooms.find(r => r.workers.some(w => w.id === me))
+  if (room && !(v.rooms ?? []).includes(room.key)) await setRooms($, [room.key])
 }
 
 /** Opens the filter's dropdown of projects, or closes it. */
@@ -817,6 +851,8 @@ export const register: Register = on => {
     await loadSettings($)
     void open($)
     lastRenderPollAt = 0
+    lastFocusedId = undefined
+    lastFocusedAt = 0
     void poll($)
     ensureTicker($, true)
     return next(e)
@@ -1504,9 +1540,9 @@ export const register: Register = on => {
           <Text dimColor>{THEMES.find(t => t.key === theme)?.hint ?? ''}</Text>
           <Text bold>Фільтр проєктів</Text>
           <Button key="auto-filter" plain onPress={() => void toggleAutoFilter($)}>
-            {v.isAutoFilter ? '☑' : '☐'} Перемикати фільтр на проєкт обраної сесії
+            {v.isAutoFilter ? '☑' : '☐'} Перемикати фільтр на проєкт активної сесії
           </Button>
-          <Text dimColor>Коли обрана сесія з проєкту, якого немає серед відмічених у фільтрі, фільтр лишає лише цей проєкт.</Text>
+          <Text dimColor>Коли ви переходите в сесію з проєкту, якого немає серед відмічених у фільтрі, фільтр лишає лише цей проєкт.</Text>
           {v.note && <Text color="red">{v.note}</Text>}
         </Box>
       )

@@ -70,6 +70,8 @@ let refuseOpen = false
 // the question chat b has put to the person, when it has (what its transcript ends on), and where Claude's folder is said to be
 let asking: 'AskUserQuestion' | 'ExitPlanMode' | undefined
 let configDir: string | undefined
+// the session the app's window has in front of the person (undefined: the layout names none)
+let focusedId: string | undefined
 const listed: string[] = []
 // the file of settings as it lies on disk (undefined: there is none), and what was written to it
 let settingsFile: string | undefined
@@ -211,7 +213,9 @@ const engine = ($: any, on: any) => {
   on('mcp.call', (_: unknown, e: any) => {
     if (e.tool === 'list_sessions') polls++
     const answer =
-      e.tool === 'get_session'
+      e.tool === 'get_window_layout'
+        ? { main_window: { tab: 'code', panes: focusedId === undefined ? [] : [{ index: 0, kind: 'session', session_id: focusedId, focused: true }] } }
+        : e.tool === 'get_session'
         ? { ...OWN, branch: 'feature/x', model: 'claude-sonnet-5-5', effort: 'high' }
         : e.tool === 'get_usage'
           ? { context: { status: 'ok', tokensUsed: 224000, contextWindow: 1000000, percentUsed: 22 } }
@@ -233,6 +237,7 @@ const startedFresh = async ($: any, on: any, file?: string) => {
   settingsFile = file
   written.length = 0
   more = []
+  focusedId = undefined
   taskFiles = undefined
   taskReads = 0
   planFiles = {}
@@ -1495,48 +1500,73 @@ test('the projects the settings file names are ticked in the filter at the start
   await ui.unmount()
 })
 
-test('with «follow the opened chat» on, opening a chat of a project the filter does not keep turns the filter to that project', async ($, on) => {
-  await startedFresh($, on)
+
+// the person comes to another session in the app's list: the layout of the window names it, and the next poll sees it
+const comeTo = async ($: any, id: string) => {
+  focusedId = id
+  await $.command.run({ command: 'office', args: '' })
+  await pause(300)
+}
+const lastRooms = () => JSON.parse(written[written.length - 1]!.text).rooms
+
+test('with «follow the session in front» on, coming to this session turns the filter to its project', async ($, on) => {
+  await startedFresh($, on, JSON.stringify({ theme: 'none', rooms: ['d:/work/other'], isAutoFilter: true }))
   more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\\work\\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
-  await $.command.run({ command: 'office', args: 'theme none' })
-  await pause(400)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
-  // off by default: a chat opened leaves the filter alone
-  await ui.press({ key: 'tab-settings' })
-  expect(await ui.find({ type: 'Button', text: /^☐ Перемикати фільтр/ })).toBeDefined()
-  await ui.press({ key: 'tab-main' })
-  await ui.press({ key: 'pick-x' })
-  await pause(200)
-  expect(await ui.find({ type: 'Text', text: /Проєкти: усі \(2\)/ })).toBeDefined()
-  await ui.press({ key: 'pick-x' })
-
-  // on, and written to the file
-  await ui.press({ key: 'tab-settings' })
-  await ui.press({ key: 'auto-filter' })
-  expect(await ui.find({ type: 'Button', text: /^☑ Перемикати фільтр/ })).toBeDefined()
-  expect(JSON.parse(written[written.length - 1]!.text)).toEqual({ theme: 'none', rooms: [], isAutoFilter: true })
-  await ui.press({ key: 'tab-main' })
-
-  // a chat of the other project: the filter is that project alone
-  await ui.press({ key: 'pick-x' })
-  await pause(200)
-  expect(await ui.find({ type: 'Text', text: /Проєкти: 1 з 2/ })).toBeDefined()
-  expect(JSON.parse(written[written.length - 1]!.text).rooms).toEqual(['d:/work/other'])
-  // closing the chat leaves the filter as it is
-  await ui.press({ key: 'pick-x' })
-  expect(JSON.parse(written[written.length - 1]!.text).rooms).toEqual(['d:/work/other'])
-
-  // a project the filter keeps already: nothing changes; both ticked, the chat of either opens as it is
-  await ui.press({ key: 'filter-toggle' })
-  await ui.press({ key: 'filter-d:/work/my project' })
-  await ui.press({ key: 'filter-toggle' })
-  written.length = 0
-  await ui.press({ key: 'pick-a' })
-  await pause(200)
+  // another session is in front: this one leaves the filter alone
+  await comeTo($, 'x')
   expect(written).toHaveLength(0)
-  expect(await ui.find({ type: 'Text', text: /Проєкти: 2 з 2/ })).toBeDefined()
+
+  // this one is in front now: the filter is its project alone, and the choice is written
+  await comeTo($, 'me')
+  expect(lastRooms()).toEqual(['d:/work/my project'])
+  expect(await ui.find({ type: 'Text', text: /Проєкти: 1 з 2/ })).toBeDefined()
+
+  // it stays in front: the person's own choice in the filter is not undone by the next polls
+  await ui.press({ key: 'filter-toggle' })
+  await ui.press({ key: 'filter-d:/work/other' })
+  await ui.press({ key: 'filter-d:/work/my project' })
+  expect(lastRooms()).toEqual(['d:/work/other'])
+  written.length = 0
+  await comeTo($, 'me')
+  await comeTo($, 'me')
+  expect(written).toHaveLength(0)
+
+  // away and back: the filter follows again
+  await comeTo($, 'x')
+  await comeTo($, 'me')
+  expect(lastRooms()).toEqual(['d:/work/my project'])
+
+  // a project the filter keeps already is left as it is, its other projects with it
+  await ui.press({ key: 'filter-d:/work/other' })
+  written.length = 0
+  await comeTo($, 'x')
+  await comeTo($, 'me')
+  expect(written).toHaveLength(0)
   await ui.unmount()
+})
+
+test('the following filter does nothing while it is off, and the file turned on elsewhere is read when the person comes', async ($, on) => {
+  await startedFresh($, on, JSON.stringify({ theme: 'none', rooms: ['d:/work/other'], isAutoFilter: false }))
+  more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\\work\\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  await comeTo($, 'x')
+  await comeTo($, 'me')
+  expect(written).toHaveLength(0)
+
+  // another session turned it on in the file: this one has not read it since its start, and reads it on the way in
+  settingsFile = JSON.stringify({ theme: 'none', rooms: ['d:/work/other'], isAutoFilter: true })
+  await comeTo($, 'x')
+  await comeTo($, 'me')
+  expect(lastRooms()).toEqual(['d:/work/my project'])
+})
+
+test('a window layout that names nobody leaves the filter alone', async ($, on) => {
+  await startedFresh($, on, JSON.stringify({ theme: 'none', rooms: ['d:/work/other'], isAutoFilter: true }))
+  more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\\work\\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  await $.command.run({ command: 'office', args: '' })
+  await pause(300)
+  expect(written).toHaveLength(0)
 })
 
 test('the setting of the following filter is read back at the start', async ($, on) => {
@@ -1544,5 +1574,18 @@ test('the setting of the following filter is read back at the start', async ($, 
   await $.command.run({ command: 'office', args: 'settings' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   expect(await ui.find({ type: 'Button', text: /^☑ Перемикати фільтр/ })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the checkbox of the following filter is off at first, turns on at a press and is written to the settings file', async ($, on) => {
+  await startedFresh($, on)
+  await $.command.run({ command: 'office', args: 'settings' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  expect(await ui.find({ type: 'Button', text: /^☐ Перемикати фільтр/ })).toBeDefined()
+  await ui.press({ key: 'auto-filter' })
+  expect(await ui.find({ type: 'Button', text: /^☑ Перемикати фільтр/ })).toBeDefined()
+  expect(JSON.parse(written[written.length - 1]!.text)).toEqual({ theme: 'galaxy', rooms: [], isAutoFilter: true })
+  await ui.press({ key: 'auto-filter' })
+  expect(JSON.parse(written[written.length - 1]!.text).isAutoFilter).toBe(false)
   await ui.unmount()
 })

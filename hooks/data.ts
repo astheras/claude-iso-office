@@ -17,6 +17,26 @@ export function parseSessions(text: string): RawSession[] {
   )
 }
 
+/**
+ * The session the person has in front of them, from the text of the app's window layout: the focused pane of the main window,
+ * or the only session pane when none is marked. Anything else (not JSON, no such pane, a pop-out window) is nobody.
+ */
+export function focusedSessionId(text: string): string | undefined {
+  try {
+    const data: unknown = JSON.parse(text)
+    const main = data && typeof data === 'object' ? (data as { main_window?: unknown }).main_window : undefined
+    const panes = main && typeof main === 'object' ? (main as { panes?: unknown }).panes : undefined
+    if (!Array.isArray(panes)) return undefined
+    const sessions = panes.filter(
+      (p): p is { session_id: string; focused?: unknown } =>
+        !!p && typeof p === 'object' && (p as { kind?: unknown }).kind === 'session' && typeof (p as { session_id?: unknown }).session_id === 'string' && (p as { session_id: string }).session_id !== '',
+    )
+    return (sessions.find(p => p.focused === true) ?? (sessions.length === 1 ? sessions[0] : undefined))?.session_id
+  } catch {
+    return undefined
+  }
+}
+
 const GENERIC = new Set(['server', 'app', 'src', 'docs', 'web', 'client', 'backend', 'frontend', 'api'])
 
 const norm = (cwd: string) => cwd.replace(/\\/g, '/').replace(/\/+$/, '')

@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { ack, byProject, classify, emptyMemory, GROUP_COLOR, groupKeyOf, groupSessions, HOME_MS, parseSessions, roomOf, summary, WAIT_MS } from './data'
+import { focusedSessionId, ack, byProject, classify, emptyMemory, GROUP_COLOR, groupKeyOf, groupSessions, HOME_MS, parseSessions, roomOf, summary, WAIT_MS } from './data'
 import { MAX_TASK_MS } from './tasks'
 import type { RawSession } from '../types'
 
@@ -368,4 +368,23 @@ test('a chat that has just finished and ended on a question is in the question l
   const second = classify([s('a', { turnAsk })], first.memory, NOW + 5000)
   expect(second.rooms[0]!.workers[0]!.kind).toBe('wait')
   expect(groupSessions(second.rooms).map(g => g.key)).toEqual(['turn'])
+})
+
+test('the session in front is the focused pane of the main window', () => {
+  const layout = (panes: unknown) => JSON.stringify({ main_window: { tab: 'code', panes } })
+  const pane = (id: string, over: object = {}) => ({ index: 0, kind: 'session', session_id: id, ...over })
+  expect(focusedSessionId(layout([pane('a'), pane('b', { focused: true })]))).toBe('b')
+  // none marked, and only one session there: that one
+  expect(focusedSessionId(layout([pane('a')]))).toBe('a')
+  // none marked, and several: nobody
+  expect(focusedSessionId(layout([pane('a'), pane('b')]))).toBeUndefined()
+  // a pane that is no session, or has no id, is not it
+  expect(focusedSessionId(layout([{ kind: 'terminal', session_id: 'a', focused: true }]))).toBeUndefined()
+  expect(focusedSessionId(layout([{ kind: 'session', focused: true }, pane('', { focused: true })]))).toBeUndefined()
+})
+
+test('a window layout that is not the expected one names nobody', () => {
+  for (const text of ['', 'not json', 'null', '[]', '{}', '{"main_window":null}', '{"main_window":{"panes":"a"}}', '{"main_window":{"panes":[null,3]}}']) {
+    expect(focusedSessionId(text)).toBeUndefined()
+  }
 })

@@ -9,6 +9,7 @@
 | Дані | Звідки | Як читається |
 |------|--------|--------------|
 | Список сесій | `list_sessions` (MCP `ccd_session_mgmt`); власна сесія — `get_session` (`list_sessions` її не повертає) | `$.mcp.call` у `register.tsx`, кожні `POLL_MS` (5 с) |
+| Активна сесія (за нею йде фільтр проєктів, якщо ввімкнено `isAutoFilter`) | `get_window_layout` (MCP `ccd_window`, лише читання): `main_window.panes[]` з `kind: 'session'`, `session_id`, `focused` — розбір `focusedSessionId` у `hooks/data.ts` | `$.mcp.call` у `poll`, разом із `list_sessions` кожні `POLL_MS`; не прочитано — фільтр не чіпати. Фільтр міняє лише сама сесія, що стала активною (`followFocus`) |
 | Хто чекає відповіді | `<тека Claude>\sessions\<pid>.json`: `status: 'waiting'`, `hostSessionId`, `statusUpdatedAt` | `$.fs.list` / `$.fs.read` |
 | Помилки API, питання до колег | транскрипт `<тека Claude>\projects\*\<cliId>.jsonl`, знайдений через запис застосунку | `errorsScript`: останні 256 КБ (`TAIL_BYTES`), до `MAX_CHECKED` (30) чатів за запуск, раз на зміну активності |
 | План, токени, рішення, MCP, фонові задачі | той самий транскрипт | `sketchScript`: з місця, де зупинилось попереднє читання, шматками до `CHUNK_BYTES` (8 МБ), до `MAX_SKETCHED` (12) чатів за запуск; працюючий чат — не частіше `RUNNING_EVERY_MS` (20 с) |
