@@ -1,6 +1,6 @@
 {
   "name": "iso-office",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "An isometric mini-office (or a sky of galaxies) for Claude Code: projects are rooms or galaxies, sessions are workers or stars, plan steps are planets.",
   "author": { "name": "astheras" },
   "license": "MIT",

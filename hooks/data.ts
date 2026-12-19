@@ -37,6 +37,32 @@ export function focusedSessionId(text: string): string | undefined {
   }
 }
 
+// the app keeps each list_sessions answer too large for a chat (the list of a hundred sessions is) as a file of the asking
+// chat, tool-results\toolu_plugin_*.txt, that nobody reads: so the list is asked for by one session, and not too often
+export const LIST_MS = 15000
+// with no window layout to go by (no app window, or it would not say), every session asks, at most this often
+export const BLIND_LIST_MS = 60000
+// a list older than this is too old to tell from it who has just finished: the finishes are drawn, not toasted
+export const STALE_LIST_MS = 2 * BLIND_LIST_MS
+
+/**
+ * Whether this poll asks the app for the list of sessions. Only the session in front of the person does (its pane is the one
+ * seen): at once when it has just come in front or something in it changed (forced), else once LIST_MS has passed. A session
+ * behind it never asks. With no layout, or no id of its own, each session asks once BLIND_LIST_MS has passed, or when forced.
+ */
+export function isListDue(
+  me: string | undefined,
+  focused: string | undefined,
+  lastFocused: string | undefined,
+  listedAt: number,
+  now: number,
+  isForced: boolean,
+): boolean {
+  if (!me || focused === undefined) return isForced || now - listedAt >= BLIND_LIST_MS
+  if (focused !== me) return false
+  return isForced || lastFocused !== me || now - listedAt >= LIST_MS
+}
+
 const GENERIC = new Set(['server', 'app', 'src', 'docs', 'web', 'client', 'backend', 'frontend', 'api'])
 
 const norm = (cwd: string) => cwd.replace(/\\/g, '/').replace(/\/+$/, '')

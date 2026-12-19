@@ -4,7 +4,7 @@ import type { EngineInterface, Register, RenderSurface, Timer } from 'claude-cod
 import type { BacklogCategory, BacklogState, BacklogTask, Detail, DetailState, ErrorCache, Memory, Office, PlanEntry, PlanGroup, PlanProgress, PlansState, RawSession, Room, SketchCache, TasksRoom, ThemeChoice, View, Worker } from '../types'
 import { hasLiveAgent } from './agents'
 import { BACKLOG_RULES, bodyAfterTitle, isPlanFile, isPlanFolder, isTaskFile, parseBacklog, planCopyText, planInfo, PLAN_RULES, PLANS_DIR, planStatePrompt, TASKS_DIR, taskBody, taskCopyText, wrapTitle } from './backlog'
-import { ack, ago, agoText, byProject, classify, emptyMemory, GROUP_COLOR, GROUP_MARK, focusedSessionId, groupSessions, parseSessions, RED, summary, WORD } from './data'
+import { ack, ago, agoText, byProject, classify, emptyMemory, GROUP_COLOR, GROUP_MARK, focusedSessionId, groupSessions, isListDue, parseSessions, RED, STALE_LIST_MS, summary, WORD } from './data'
 import type { Group } from './data'
 import { askText, decisionText, detailRows, detailScript, mcpName, parseDetail, tasksText, waitsText } from './detail'
 import { currentSvg } from './current'
@@ -119,6 +119,9 @@ let plansReadAt = 0
 let isReadingPlans = false
 let pollStartedAt = 0
 let lastPollAt = 0
+// when this session last asked the app for the list of sessions (isListDue), and what it got
+let lastListedAt = 0
+let heldList: RawSession[] | undefined
 // the session that was in front of the person at the last poll, and when: kept here, as a write to the pane's state would redraw it
 let lastFocusedId: string | undefined
 let lastFocusedAt = 0
@@ -239,7 +242,7 @@ async function refreshErrors($: EngineInterface, listed: RawSession[], cache: Er
       // an error or a wait found (or cleared) changes what the poll shows
       const failedIn = (c: ErrorCache) =>
         JSON.stringify(Object.entries(c).filter(([, e]) => e.error || e.peer).map(([id, e]) => [id, e.at, !!e.error, !!e.peer]).sort())
-      if (failedIn(merged) !== failedIn(cache)) void poll($)
+      if (failedIn(merged) !== failedIn(cache)) void poll($, 'found')
     }
   } finally {
     isCheckingErrors = false
@@ -273,29 +276,57 @@ async function refreshSketches($: EngineInterface, listed: RawSession[], cache: 
     const merged = nextSketches(cache, listed, todo, found)
     if (JSON.stringify(merged) !== JSON.stringify(cache)) {
       await update($, sketches, () => merged)
-      if (sketchLook(merged) !== sketchLook(cache)) void poll($)
+      if (sketchLook(merged) !== sketchLook(cache)) void poll($, 'found')
     }
   } finally {
     isSketching = false
   }
 }
 
-async function poll($: EngineInterface) {
+/**
+ * Why a poll runs: `tick`, the timer or a drawing; `changed`, something in this session changed (a turn, a press), so its list is
+ * asked for at once; `found`, the transcripts told something new, so the sessions are drawn again from the list held.
+ */
+type PollWhy = 'tick' | 'changed' | 'found'
+
+/** The list of sessions, asked for now when it is due, else the one held; nothing when neither. */
+async function listOf($: EngineInterface, me: string | undefined, focused: string | undefined, why: PollWhy) {
+  if (!isListDue(me, focused, lastFocusedId, lastListedAt, Date.now(), why === 'changed')) {
+    return why === 'found' && heldList ? [...heldList] : undefined
+  }
+  lastListedAt = Date.now()
+  const [r, own] = await Promise.all([$.mcp.call('ccd_session_mgmt', 'list_sessions', { limit: 100 }), ownSession($, me)])
+  if (r.isError) throw new Error(textOf(r.content).slice(0, 200))
+  const listed = parseSessions(textOf(r.content))
+  if (own && !listed.some(s => s.sessionId === own.sessionId)) listed.push(own)
+  heldList = listed
+  return [...listed]
+}
+
+/**
+ * Looks at the sessions and draws them. Only the session in front of the person asks the app for the list (isListDue): a
+ * session behind it only notes who is in front.
+ */
+async function poll($: EngineInterface, why: PollWhy = 'tick') {
   const t = Date.now()
   if (isPolling && t - pollStartedAt < STUCK_MS) return
   isPolling = true
   pollStartedAt = t
   try {
     const me = await ownId($)
-    const [r, own, asking, focused] = await Promise.all([
-      $.mcp.call('ccd_session_mgmt', 'list_sessions', { limit: 100 }),
-      ownSession($, me),
-      waitingSessions($),
-      focusedSession($),
-    ])
-    if (r.isError) throw new Error(textOf(r.content).slice(0, 200))
-    const listed = parseSessions(textOf(r.content))
-    if (own && !listed.some(s => s.sessionId === own.sessionId)) listed.push(own)
+    const focused = await focusedSession($)
+    const listedBefore = lastListedAt
+    const listed = await listOf($, me, focused, why)
+    if (!listed) {
+      // who is in front is still noted, so that this session knows when the person comes to it (followFocus)
+      if (focused !== undefined) {
+        lastFocusedId = focused
+        lastFocusedAt = Date.now()
+      }
+      lastPollAt = Date.now()
+      return
+    }
+    const asking = await waitingSessions($)
     const failed = await read($, errors)
     const seenSketches = await read($, sketches)
     const raw = withSketches(listed, seenSketches).map(s => {
@@ -340,9 +371,10 @@ async function poll($: EngineInterface) {
       if (held.id !== chosenId || Date.now() - (detailFetchedAt.get(chosenId) ?? 0) > ttl) void loadDetail($, chosenId)
     }
 
-    // no toast for the chat the person is in: its answer is in front of them
+    // no toast for the chat the person is in: its answer is in front of them; none either from a list too old to say what
+    // has just finished (this session was behind another for a while): the pane draws those finishes all the same
     const finished = next.events.filter(e => e.id !== me)
-    if (!prev.muted && finished.length > 0) {
+    if (!prev.muted && finished.length > 0 && now - listedBefore <= STALE_LIST_MS) {
       const names = finished.map(e => e.title)
       void $.ui.toast(
         names.length === 1 ? `Закінчила: ${names[0]}` : `Закінчили (${names.length}): ${names.slice(0, 2).join(', ')}…`,
@@ -359,7 +391,7 @@ async function poll($: EngineInterface) {
   }
 }
 
-/** Starts the five-second poll, or starts it again when it has gone quiet (a lost timer would freeze the office). */
+/** Starts the five-second look, or starts it again when it has gone quiet (a lost timer would freeze the office). */
 function ensureTicker($: EngineInterface, force = false) {
   if (!force && ticker && Date.now() - lastPollAt < POLL_MS * 4) return
   ticker?.cancel()
@@ -369,8 +401,8 @@ function ensureTicker($: EngineInterface, force = false) {
 /** A turn starting or ending changes this session's state at once: look now, and again once the app has settled. */
 function pollSoon($: EngineInterface) {
   ensureTicker($)
-  void poll($)
-  $.clock.after(SETTLE_MS, () => void poll($))
+  void poll($, 'changed')
+  $.clock.after(SETTLE_MS, () => void poll($, 'changed'))
 }
 
 const open = ($: EngineInterface) => $.ui.open({ id: PANE, title: TITLE })
@@ -381,7 +413,7 @@ const GLYPH: Record<IconKind, string> = { open: '↗', seen: '✓', add: '+', fi
 
 async function seen($: EngineInterface, ids: string[]) {
   await update($, memory, m => ids.reduce((acc, id) => ack(acc, id), m) as Memory)
-  void poll($)
+  void poll($, 'changed')
 }
 
 /** A tool's answer as JSON, or nothing: a detail that cannot be read is simply left out of the accordion. */
@@ -853,6 +885,8 @@ export const register: Register = on => {
     lastRenderPollAt = 0
     lastFocusedId = undefined
     lastFocusedAt = 0
+    lastListedAt = 0
+    heldList = undefined
     void poll($)
     ensureTicker($, true)
     return next(e)
@@ -905,7 +939,7 @@ export const register: Register = on => {
       return { text: `Marked ${ids.length} as seen.` }
     }
     await open($)
-    void poll($)
+    void poll($, 'changed')
     return { text: 'Office pane opened.' }
   })
 

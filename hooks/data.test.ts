@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { focusedSessionId, ack, byProject, classify, emptyMemory, GROUP_COLOR, groupKeyOf, groupSessions, HOME_MS, parseSessions, roomOf, summary, WAIT_MS } from './data'
+import { focusedSessionId, ack, BLIND_LIST_MS, byProject, classify, emptyMemory, GROUP_COLOR, groupKeyOf, groupSessions, HOME_MS, isListDue, LIST_MS, parseSessions, roomOf, summary, WAIT_MS } from './data'
 import { MAX_TASK_MS } from './tasks'
 import type { RawSession } from '../types'
 
@@ -386,5 +386,27 @@ test('the session in front is the focused pane of the main window', () => {
 test('a window layout that is not the expected one names nobody', () => {
   for (const text of ['', 'not json', 'null', '[]', '{}', '{"main_window":null}', '{"main_window":{"panes":"a"}}', '{"main_window":{"panes":[null,3]}}']) {
     expect(focusedSessionId(text)).toBeUndefined()
+  }
+})
+
+test('only the session in front asks for the list of sessions, and not at every poll', () => {
+  // just asked, and still in front: not yet; once LIST_MS has passed, again
+  expect(isListDue('a', 'a', 'a', NOW, NOW + 5000, false)).toBe(false)
+  expect(isListDue('a', 'a', 'a', NOW, NOW + LIST_MS, false)).toBe(true)
+  // something changed in it (a turn began or ended, the person pressed a button): at once
+  expect(isListDue('a', 'a', 'a', NOW, NOW + 1000, true)).toBe(true)
+  // it has just come in front: at once
+  expect(isListDue('a', 'a', 'b', NOW, NOW + 1000, false)).toBe(true)
+  expect(isListDue('a', 'a', undefined, NOW, NOW + 1000, false)).toBe(true)
+  // another session is in front: never, not even when forced, however long ago it asked
+  expect(isListDue('a', 'b', 'a', 0, NOW, false)).toBe(false)
+  expect(isListDue('a', 'b', 'b', 0, NOW, true)).toBe(false)
+})
+
+test('with no layout to go by, every session asks for the list, but seldom', () => {
+  for (const [me, focused] of [['a', undefined], [undefined, 'a'], [undefined, undefined]] as const) {
+    expect(isListDue(me, focused, undefined, NOW, NOW + LIST_MS, false)).toBe(false)
+    expect(isListDue(me, focused, undefined, NOW, NOW + BLIND_LIST_MS, false)).toBe(true)
+    expect(isListDue(me, focused, undefined, NOW, NOW + 1000, true)).toBe(true)
   }
 })

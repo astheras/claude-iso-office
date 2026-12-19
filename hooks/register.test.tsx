@@ -356,13 +356,55 @@ test('the desktop list has the groups, split by project, each session with its P
   await ui.unmount()
 })
 
-test('drawing the pane reads the sessions again, so switching to a chat shows fresh data', async ($, on) => {
-  await started($, on)
+test('drawing the pane of the chat the person has come to reads the sessions again, so switching to a chat shows fresh data', async ($, on) => {
+  // another chat is in front at the start: this one does not ask for the list
+  await startedFresh($, on)
+  focusedId = 'other'
+  await $.command.run({ command: 'office', args: 'theme office' })
+  await new Promise(r => (globalThis as any).setTimeout(r, 100))
   const before = polls
+  const behind = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await new Promise(r => (globalThis as any).setTimeout(r, 100))
+  expect(polls).toBe(before)
+  await behind.unmount()
+
+  // the person switches to this chat: drawing its pane asks for the list
+  focusedId = OWN.sessionId
+  await new Promise(r => (globalThis as any).setTimeout(r, 1600))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
   await new Promise(r => (globalThis as any).setTimeout(r, 100))
-
   expect(polls).toBeGreaterThan(before)
+  await ui.unmount()
+})
+
+test('a chat behind another never asks the app for the list of sessions, whatever happens in it', async ($, on) => {
+  await startedFresh($, on)
+  focusedId = 'other'
+  polls = 0
+  // pressing in the office forces a look, and a pane drawn asks for one: none of it asks for the list
+  await $.command.run({ command: 'office', args: '' })
+  await $.command.run({ command: 'office', args: 'seen' })
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await new Promise(r => (globalThis as any).setTimeout(r, 300))
+  expect(polls).toBe(0)
+  await ui.unmount()
+})
+
+test('a chat that is in front asks for the list at once when something changes in it, and not at every look', async ($, on) => {
+  await startedFresh($, on)
+  focusedId = OWN.sessionId
+  await $.command.run({ command: 'office', args: '' })
+  await new Promise(r => (globalThis as any).setTimeout(r, 200))
+  const first = polls
+  expect(first).toBeGreaterThan(0)
+  // the pane drawn again at once is a look, not a reason to ask again
+  const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
+  await new Promise(r => (globalThis as any).setTimeout(r, 200))
+  expect(polls).toBe(first)
+  // a press in the office is a change
+  await $.command.run({ command: 'office', args: '' })
+  await new Promise(r => (globalThis as any).setTimeout(r, 200))
+  expect(polls).toBeGreaterThan(first)
   await ui.unmount()
 })
 
@@ -866,6 +908,8 @@ test('the chosen tab glows neon pink on both sides, bright at the edge; the othe
 test('the filter is an icon with a dropdown of projects, each ticked or not, and keeps the ticked ones', async ($, on) => {
   await startedFresh($, on)
   more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\\work\\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  // the list changed after the start: a press in the office makes the session ask for it again
+  await $.command.run({ command: 'office', args: '' })
   await $.command.run({ command: 'office', args: 'theme none' })
   await new Promise(r => (globalThis as any).setTimeout(r, 400))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -988,6 +1032,8 @@ const withTasks = async ($: any, on: any) => {
   taskFiles = TASK_FILES
   planFiles = { 'agents/architecture/ui/demo-plan.md': DEMO_PLAN }
   more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\\work\\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  // the list changed after the start: a press in the office makes the session ask for it again
+  await $.command.run({ command: 'office', args: '' })
   await $.command.run({ command: 'office', args: 'theme none' })
   await new Promise(r => (globalThis as any).setTimeout(r, 400))
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -1476,6 +1522,8 @@ test('a plan whose name holds what means something to cmd still opens one link o
 test('the projects ticked in the filter are written to the settings file, and read back at the next start', async ($, on) => {
   await startedFresh($, on)
   more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\work\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  // the list changed after the start: a press in the office makes the session ask for it again
+  await $.command.run({ command: 'office', args: '' })
   await $.command.run({ command: 'office', args: 'theme none' })
   await pause(400)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -1492,6 +1540,8 @@ test('the projects ticked in the filter are written to the settings file, and re
 test('the projects the settings file names are ticked in the filter at the start', async ($, on) => {
   await startedFresh($, on, JSON.stringify({ theme: 'none', rooms: ['d:/work/my project', 'd:/gone'] }))
   more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\work\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  // the list changed after the start: a press in the office makes the session ask for it again
+  await $.command.run({ command: 'office', args: '' })
   await $.command.run({ command: 'office', args: 'theme none' })
   await pause(400)
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
@@ -1512,6 +1562,8 @@ const lastRooms = () => JSON.parse(written[written.length - 1]!.text).rooms
 test('with «follow the session in front» on, coming to this session turns the filter to its project', async ($, on) => {
   await startedFresh($, on, JSON.stringify({ theme: 'none', rooms: ['d:/work/other'], isAutoFilter: true }))
   more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\\work\\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  // the list changed after the start: a press in the office makes the session ask for it again
+  await $.command.run({ command: 'office', args: '' })
   const ui = await $.ui.mount({ ...PANE, surface: 'desktop' })
 
   // another session is in front: this one leaves the filter alone
@@ -1550,6 +1602,8 @@ test('with «follow the session in front» on, coming to this session turns the 
 test('the following filter does nothing while it is off, and the file turned on elsewhere is read when the person comes', async ($, on) => {
   await startedFresh($, on, JSON.stringify({ theme: 'none', rooms: ['d:/work/other'], isAutoFilter: false }))
   more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\\work\\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  // the list changed after the start: a press in the office makes the session ask for it again
+  await $.command.run({ command: 'office', args: '' })
   await comeTo($, 'x')
   await comeTo($, 'me')
   expect(written).toHaveLength(0)
@@ -1564,6 +1618,8 @@ test('the following filter does nothing while it is off, and the file turned on 
 test('a window layout that names nobody leaves the filter alone', async ($, on) => {
   await startedFresh($, on, JSON.stringify({ theme: 'none', rooms: ['d:/work/other'], isAutoFilter: true }))
   more = [{ sessionId: 'x', title: 'Chat X', cwd: 'D:\\work\\other', isRunning: true, lastActivityAt: new Date().toISOString(), link: 'claude://x/x' }]
+  // the list changed after the start: a press in the office makes the session ask for it again
+  await $.command.run({ command: 'office', args: '' })
   await $.command.run({ command: 'office', args: '' })
   await pause(300)
   expect(written).toHaveLength(0)
