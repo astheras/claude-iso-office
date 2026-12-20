@@ -1,6 +1,6 @@
 import { expect, test } from 'claude-code/testing'
 
-import { focusedSessionId, ack, BLIND_LIST_MS, byProject, classify, emptyMemory, GROUP_COLOR, groupKeyOf, groupSessions, HOME_MS, isListDue, LIST_MS, parseSessions, roomOf, summary, WAIT_MS } from './data'
+import { focusedSessionId, ack, BLIND_LIST_MS, byProject, classify, emptyMemory, GROUP_COLOR, groupKeyOf, groupSessions, HOME_MS, isListDue, LIST_MS, MAX_LIMIT, MIN_LIMIT, nextLimit, parseSessions, roomOf, summary, WAIT_MS } from './data'
 import { MAX_TASK_MS } from './tasks'
 import type { RawSession } from '../types'
 
@@ -408,5 +408,24 @@ test('with no layout to go by, every session asks for the list, but seldom', () 
     expect(isListDue(me, focused, undefined, NOW, NOW + LIST_MS, false)).toBe(false)
     expect(isListDue(me, focused, undefined, NOW, NOW + BLIND_LIST_MS, false)).toBe(true)
     expect(isListDue(me, focused, undefined, NOW, NOW + 1000, true)).toBe(true)
+  }
+})
+
+test('the limit of the list keeps its answer under the budget, whatever the length of the names', () => {
+  // a session of about 670 characters, as the app gives it: 22 of them fit
+  expect(nextLimit(67_000, 100, 20)).toBe(22)
+  // long names: fewer; short ones: more
+  expect(nextLimit(100 * 1500, 100, 20)).toBe(10)
+  expect(nextLimit(100 * 300, 100, 20)).toBe(50)
+  // never over the most the app takes, nor below the least worth drawing
+  expect(nextLimit(100 * 50, 100, 20)).toBe(MAX_LIMIT)
+  expect(nextLimit(100 * 5000, 100, 20)).toBe(MIN_LIMIT)
+  // the same answer asked for with a smaller limit gives the same limit: it follows the size of a session
+  expect(nextLimit(22 * 671, 22, 22)).toBe(nextLimit(100 * 671, 100, 22))
+})
+
+test('no measure of a session leaves the limit as it was', () => {
+  for (const [chars, count] of [[0, 0], [0, 10], [500, 0], [Number.NaN, 5], [-1, 5]] as const) {
+    expect(nextLimit(chars, count, 37)).toBe(37)
   }
 })

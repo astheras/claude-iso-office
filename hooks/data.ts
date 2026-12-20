@@ -45,6 +45,25 @@ export const BLIND_LIST_MS = 60000
 // a list older than this is too old to tell from it who has just finished: the finishes are drawn, not toasted
 export const STALE_LIST_MS = 2 * BLIND_LIST_MS
 
+// The app saves an answer of a plugin's call to a file once it passes a size (seen at about 33 thousand characters: no
+// file of a plugin's call is smaller), and nobody reads those files. So the list is asked for in a size that stays well
+// under it: the most sessions that fit LIST_BUDGET_CHARS, as a session of this person's takes (names differ in length).
+export const LIST_BUDGET_CHARS = 15000
+export const MIN_LIMIT = 10
+export const MAX_LIMIT = 100
+// before the first answer says what a session takes: a session is about 670 characters
+export const DEFAULT_LIMIT = 20
+
+/**
+ * The `limit` for the next list_sessions, from how many characters the last answer took for how many sessions. A missing
+ * measure (an empty answer, no sessions) leaves the limit as it was.
+ */
+export function nextLimit(chars: number, count: number, current: number): number {
+  if (!(chars > 0) || !(count > 0)) return current
+  const fit = Math.floor(LIST_BUDGET_CHARS / (chars / count))
+  return Math.min(MAX_LIMIT, Math.max(MIN_LIMIT, fit))
+}
+
 /**
  * Whether this poll asks the app for the list of sessions. Only the session in front of the person does (its pane is the one
  * seen): at once when it has just come in front or something in it changed (forced), else once LIST_MS has passed. A session

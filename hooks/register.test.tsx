@@ -64,6 +64,9 @@ const OWN = {
 
 // how many times the session list was read, and what was run on the host
 let polls = 0
+// the `limit` of each list_sessions asked for, and how long a name the made-up sessions are given (to see the limit follow it)
+const limits: number[] = []
+let nameLength = 0
 const runs: string[][] = []
 // whether the system fails to open a claude:// link (the arrow, the «+»)
 let refuseOpen = false
@@ -211,7 +214,10 @@ const engine = ($: any, on: any) => {
   })
   // like the app: list_sessions leaves out the session that asks; get_session answers for it
   on('mcp.call', (_: unknown, e: any) => {
-    if (e.tool === 'list_sessions') polls++
+    if (e.tool === 'list_sessions') {
+      polls++
+      limits.push(Number(e.args?.limit))
+    }
     const answer =
       e.tool === 'get_window_layout'
         ? { main_window: { tab: 'code', panes: focusedId === undefined ? [] : [{ index: 0, kind: 'session', session_id: focusedId, focused: true }] } }
@@ -220,6 +226,8 @@ const engine = ($: any, on: any) => {
         : e.tool === 'get_usage'
           ? { context: { status: 'ok', tokensUsed: 224000, contextWindow: 1000000, percentUsed: 22 } }
           : [...SESSIONS, ...more]
+              .map(x => (nameLength > 0 ? { ...x, title: 'Т'.repeat(nameLength) } : x))
+              .slice(0, Number(e.args?.limit) || undefined)
     return { value: { content: [{ type: 'text', text: JSON.stringify(answer) }], isError: false } }
   })
   // the script that reads what the app keeps on disk, and the command that opens a chat
@@ -237,6 +245,8 @@ const startedFresh = async ($: any, on: any, file?: string) => {
   settingsFile = file
   written.length = 0
   more = []
+  limits.length = 0
+  nameLength = 0
   focusedId = undefined
   taskFiles = undefined
   taskReads = 0
@@ -406,6 +416,25 @@ test('a chat that is in front asks for the list at once when something changes i
   await new Promise(r => (globalThis as any).setTimeout(r, 200))
   expect(polls).toBeGreaterThan(first)
   await ui.unmount()
+})
+
+test('the list of sessions is asked for in a size the app does not save to a file, and follows the length of the names', async ($, on) => {
+  await startedFresh($, on)
+  await new Promise(r => (globalThis as any).setTimeout(r, 200))
+  // the first ask is a modest guess, never the hundred the app would save
+  expect(limits.length).toBeGreaterThan(0)
+  expect(limits[0]).toBeLessThan(100)
+
+  // names of 900 characters: the next ask still goes by short names, the one after it by these
+  nameLength = 900
+  more = Array.from({ length: 50 }, (_, i) => ({ sessionId: `m${i}`, title: 'x', cwd: 'D:\\work\\my project', isRunning: false, lastActivityAt: new Date().toISOString(), link: `claude://x/m${i}` }))
+  await $.command.run({ command: 'office', args: '' })
+  await new Promise(r => (globalThis as any).setTimeout(r, 200))
+  await $.command.run({ command: 'office', args: '' })
+  await new Promise(r => (globalThis as any).setTimeout(r, 200))
+  expect(limits.length).toBeGreaterThan(2)
+  expect(limits[limits.length - 1]).toBeLessThan(limits[limits.length - 2]!)
+  expect(Math.min(...limits)).toBeGreaterThanOrEqual(10)
 })
 
 test('a chat that ended on an error is listed first, in red, with what went wrong', async ($, on) => {

@@ -4,7 +4,7 @@ import type { EngineInterface, Register, RenderSurface, Timer } from 'claude-cod
 import type { BacklogCategory, BacklogState, BacklogTask, Detail, DetailState, ErrorCache, Memory, Office, PlanEntry, PlanGroup, PlanProgress, PlansState, RawSession, Room, SketchCache, TasksRoom, ThemeChoice, View, Worker } from '../types'
 import { hasLiveAgent } from './agents'
 import { BACKLOG_RULES, bodyAfterTitle, isPlanFile, isPlanFolder, isTaskFile, parseBacklog, planCopyText, planInfo, PLAN_RULES, PLANS_DIR, planStatePrompt, TASKS_DIR, taskBody, taskCopyText, wrapTitle } from './backlog'
-import { ack, ago, agoText, byProject, classify, emptyMemory, GROUP_COLOR, GROUP_MARK, focusedSessionId, groupSessions, isListDue, parseSessions, RED, STALE_LIST_MS, summary, WORD } from './data'
+import { ack, ago, agoText, byProject, classify, emptyMemory, GROUP_COLOR, GROUP_MARK, focusedSessionId, groupSessions, isListDue, DEFAULT_LIMIT, nextLimit, parseSessions, RED, STALE_LIST_MS, summary, WORD } from './data'
 import type { Group } from './data'
 import { askText, decisionText, detailRows, detailScript, mcpName, parseDetail, tasksText, waitsText } from './detail'
 import { currentSvg } from './current'
@@ -122,6 +122,8 @@ let lastPollAt = 0
 // when this session last asked the app for the list of sessions (isListDue), and what it got
 let lastListedAt = 0
 let heldList: RawSession[] | undefined
+// how many sessions the next list_sessions asks for: as many as keep its answer under the size the app saves to a file
+let listLimit = DEFAULT_LIMIT
 // the session that was in front of the person at the last poll, and when: kept here, as a write to the pane's state would redraw it
 let lastFocusedId: string | undefined
 let lastFocusedAt = 0
@@ -295,9 +297,11 @@ async function listOf($: EngineInterface, me: string | undefined, focused: strin
     return why === 'found' && heldList ? [...heldList] : undefined
   }
   lastListedAt = Date.now()
-  const [r, own] = await Promise.all([$.mcp.call('ccd_session_mgmt', 'list_sessions', { limit: 100 }), ownSession($, me)])
+  const [r, own] = await Promise.all([$.mcp.call('ccd_session_mgmt', 'list_sessions', { limit: listLimit }), ownSession($, me)])
   if (r.isError) throw new Error(textOf(r.content).slice(0, 200))
-  const listed = parseSessions(textOf(r.content))
+  const text = textOf(r.content)
+  const listed = parseSessions(text)
+  listLimit = nextLimit(text.length, listed.length, listLimit)
   if (own && !listed.some(s => s.sessionId === own.sessionId)) listed.push(own)
   heldList = listed
   return [...listed]
@@ -887,6 +891,7 @@ export const register: Register = on => {
     lastFocusedAt = 0
     lastListedAt = 0
     heldList = undefined
+    listLimit = DEFAULT_LIMIT
     void poll($)
     ensureTicker($, true)
     return next(e)
